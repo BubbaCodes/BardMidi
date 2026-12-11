@@ -1,0 +1,13 @@
+<Project Sdk="Dalamud.NET.Sdk/15.0.0">
+  <PropertyGroup>
+    <Version>0.2.0</Version>
+    <Author>BubbaCodes</Author>
+    <Name>BardMidi</Name>
+    <Punchline>A local song library, arranger and single-Bard player.</Punchline>
+    <Description>Browse instrument arrangements and play them as Bard using a local Python engine.</Description>
+    <Tags>bard;music;midi;performance</Tags>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+</Project>

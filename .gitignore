@@ -1,0 +1,13 @@
+.venv/
+.tools/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+output/
+library/
+bin/
+obj/
+TestResults/

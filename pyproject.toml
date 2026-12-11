@@ -1,0 +1,28 @@
+[build-system]
+requires = ["hatchling>=1.26,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "bardmidi"
+version = "0.2.0"
+description = "Local song-to-MIDI conversion and single-Bard arrangement for FFXIV."
+requires-python = ">=3.12"
+dependencies = ["mido>=1.3.3,<2"]
+
+[project.optional-dependencies]
+audio = ["librosa>=0.11,<0.12", "soundfile>=0.13,<0.14"]
+dev = ["pytest>=8,<10", "ruff>=0.11,<1"]
+
+[project.scripts]
+bardmidi = "bardmidi.cli:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+extend-exclude = [".tools"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]

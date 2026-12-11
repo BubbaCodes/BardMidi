@@ -1,0 +1,241 @@
+# BardMidi
+
+A local Python song-to-MIDI converter with a standalone C#/.NET Dalamud player
+prototype. It does not depend on another music plugin or modify DPSCheckBuddy.
+
+## What works
+
+- Read MIDI, WAV, FLAC, OGG and MP3 files; select one of the 28 Bard sounds.
+- Convert to one monophonic part in MIDI notes **48-84 inclusive (C3-C6 using
+  middle C = C4)**, preserving the input timeline and tempo changes in seconds.
+- Move pitches by octaves, prefer the highest note at simultaneous onsets, drop
+  overly dense notes, and interrupt held notes at later accepted onsets.
+- Write standard type-0 MIDI with an instrument track name, stable instrument ID
+  text event, approximate General MIDI preview program, and fixed velocity.
+- Keep a persistent song library with multiple named-instrument arrangements.
+- Browse songs and arrangements in a Dalamud window; press **Play Song** to start.
+- Check Bard eligibility, request the selected instrument, wait for confirmation,
+  and schedule note playback on the game's framework thread.
+- Return versioned JSON to the plugin; all processing stays on your machine.
+
+**Status:** Python conversion, persistence, the playback state machine, and
+C#-to-Python integration are tested. The plugin builds against Dalamud API 15.
+**The native game adapter has not been validated in-game.** A successful build
+does not verify instrument actions or keyboard callbacks against a running client.
+
+Audio transcription uses librosa pYIN, a **monophonic pitch estimator**, not an AI
+stem separator or full-band transcriber. Solo melodies work best. Mixed songs and
+vocals can produce poor results; isolated percussion may produce no usable notes.
+An existing MIDI melody track is more reliable. MP3 support depends on libsndfile's
+installed codecs; use PCM WAV or FLAC if decoding fails. First audio conversion may
+take longer while numerical routines compile. Long recordings can use significant
+CPU and memory.
+
+## Setup (Windows PowerShell, Python 3.12+)
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[audio,dev]"
+.\.venv\Scripts\bardmidi.exe instruments
+.\.venv\Scripts\bardmidi.exe convert "C:\Music\solo.wav" --instrument harp --output ".\output\solo.mid"
+.\.venv\Scripts\bardmidi.exe convert "C:\Music\song.mid" --track 1 --instrument flute --output ".\output\flute.mid"
+.\.venv\Scripts\python.exe -m pytest
+.\.venv\Scripts\python.exe -m ruff check .
+```
+
+For MIDI-only installs, use `pip install -e .` without the audio extra.
+`--track` is a zero-based MIDI file track index, not a channel or program number.
+Without it, all pitched tracks are combined. General MIDI channel 10 percussion
+is excluded. MIDI sustain, expression, pitch bends and dynamics are not reproduced.
+Type-2 and SMPTE-timed MIDI files are rejected.
+
+The converter creates output directories and **replaces an existing output file**
+atomically after successful conversion. It refuses to overwrite the input itself.
+Retain your originals: conversion intentionally loses harmony and expressiveness.
+
+## Bard profile
+
+The `ffxiv-single-bard-v1` profile uses a conservative **100 ms minimum onset
+spacing (10 notes/second)**, **50 ms minimum note duration**, and **10 ms release
+gap** before the next note. These are engineering defaults, not measured universal
+game limits. Actual playback depends on frame rate, latency, instrument envelopes
+and the playback implementation. This has **not been validated in-game**.
+No chords, ensemble splitting or arpeggiation are implemented.
+Electric Guitar: Power Chords is a game
+timbre, not permission to emit overlapping MIDI notes.
+
+All sounds share the same logical keyboard range. The GM programs are only rough
+previews, especially the five guitar sounds and percussion; they do not encode
+Dalamud action IDs or make another MIDI player choose an FFXIV instrument.
+
+Catalog and keyboard reference:
+[Performance Actions](https://ffxiv.consolegameswiki.com/wiki/Performance_Actions).
+Guitar preset reference:
+[official FFXIV blog](https://na.finalfantasyxiv.com/blog/003175.html).
+
+## Song library
+
+The library stores original **transcribed notes**, titles, arrangement notes and
+warnings in `library.sqlite3`, plus exported MIDI files in `arrangements\`.
+Adding another instrument uses the saved source notes, not an already reduced MIDI
+or the original audio, so the input file may be moved after import. It does not
+keep a copy of the recording. Back up the entire library directory together.
+One arrangement per instrument per song is allowed; duplicate additions report an
+error rather than replacing an existing arrangement.
+
+All current instruments use the same keyboard/profile constraints. New instrument
+arrangements change the assigned sound and MIDI preview program; they do not
+currently invent new orchestration or instrument-specific musical voicings.
+
+```powershell
+.\.venv\Scripts\bardmidi.exe library --directory ".\library" import "C:\Music\solo.wav" --title "My melody" --instrument harp
+.\.venv\Scripts\bardmidi.exe library --directory ".\library" list
+.\.venv\Scripts\bardmidi.exe library --directory ".\library" arrange SONG_ID --instrument flute
+.\.venv\Scripts\bardmidi.exe library --directory ".\library" plan ARRANGEMENT_ID
+```
+
+`list` returns `songs`, each with `id`, `title`, and `arrangements`. Each arrangement
+has `id`, `instrument`, `midi_path`, `note_count`, and `duration_seconds`.
+`import` and `arrange` return `song_id`, `arrangement_id`, `instrument`, `output`
+and `warnings`. `plan` returns `song_id`, `arrangement_id`, `title`, `instrument`,
+`notes` (`pitch`, `start`, `end`, `velocity`, times in seconds), and `warnings`.
+All responses include the same `schema_version` and `status` envelope below.
+The plugin consumes the persisted note plan; it does not need a third-party MIDI
+player, MIDI loopback device, or OS keyboard injection.
+
+## Dalamud player prototype
+
+### Build and load for development
+
+Install the engine into its virtual environment as shown above and install the
+Dalamud development assemblies. From the project root:
+
+```powershell
+dotnet build .\plugin\BardMidi.csproj -c Release
+dotnet test .\plugin.Tests\BardMidi.Tests.csproj
+```
+
+The .NET tests include a real Python-engine round trip. They use
+`.venv\Scripts\python.exe` by default; set `BARDMIDI_TEST_PYTHON` to an absolute
+Python executable path to override this.
+
+Add the full path to `plugin\bin\Release\BardMidi.dll` under Dalamud's
+**Dev Plugin Locations**, load the plugin, then enter `/bardmidi`.
+This is a development build, not a published plugin repository release.
+
+### Use
+
+1. In **Engine settings**, select the full path to the Python executable from the
+   environment where BardMidi is installed, then **Save settings and refresh**.
+   Local development builds attempt to discover the project's `.venv` automatically.
+2. Select a **Target instrument**, expand **Import a song**, enter a local
+   audio/MIDI path and optional title/track, then **Import and arrange**.
+3. Select a song in the table. The other column lists all its available instrument
+   arrangements. Choose its **Song arrangement** for playback.
+4. To add another sound, choose a **Target instrument** and press
+   **Add arrangement to selected song**. The first arrangement is retained.
+5. Switch your character to **Bard** yourself and unlock Performance. Enable the
+   **expanded Performance keyboard** (the three-octave keyboard, not compact mode).
+6. Press **Play Song**. Selecting a table row alone never starts playback.
+   The plugin puts away the old Performance instrument if necessary, requests the
+   selected arrangement's instrument, and waits for the character's instrument
+   state and keyboard to be ready before starting the song clock. A matching
+   instrument is not re-equipped. No weapon, tool, gearset, or job is changed.
+7. **Stop / Cancel** releases BardMidi's held note or cancels an engine operation.
+
+The in-game library lives in the plugin configuration directory under `songs\`.
+To use the CLI with the same library, pass that full folder as `--directory`.
+Importing is available on other jobs; only in-game playback requires Bard.
+Audio transcription runs out of process, never on the game UI/framework thread.
+Songs do not auto-repeat or resume after interruption.
+
+Playback stops on job changes, logout, zone changes, combat, mounting, death,
+PvP/cutscenes, manual instrument changes or closing Performance. Instrument setup
+has a five-second timeout; engine operations have a ten-minute timeout. Errors are
+shown in the window and unexpected errors are logged to `/xllog`. Warnings remain
+visible under **Arrangement warnings**. If the framework falls behind the score,
+playback stops instead of bursting missed notes. Note release and onset spacing
+are also limited against the actual frame clock.
+
+### Native adapter limitations / live verification
+
+The adapter uses the installed FFXIVClientStructs types for Performance hotbar
+actions, the character's Performance instrument state, and expanded-keyboard
+callbacks. It resolves instrument names from the English `Perform` game sheet,
+not from GM program numbers. It uses no copied game-structure offsets, custom
+signature scans, network packet injection, or other music plugin.
+
+Those interfaces are **patch-sensitive**. Unit tests use a fake game adapter:
+they verify switching order, readiness/timeouts, Bard/safety checks and note
+scheduling, **not the native game's behavior**. Live testing must confirm entering
+Performance from a normal Bard stance, exiting an existing instrument through the
+zero-instrument action, switching between instruments, all guitar presets,
+expanded-keyboard pitch mapping, note release and interruptions. If the current
+client rejects an instrument action or exposes a different preset state, the
+player times out rather than playing on an unconfirmed instrument. Compact mode
+is not supported. Do not treat this prototype as verified playback yet.
+
+## Engine integration / JSON contract v1
+
+Dalamud loads **C#/.NET assemblies, not Python plugins**. Keep this engine external
+to the plugin; the C# client starts Python with `-m bardmidi` as a child process.
+The engine is not yet bundled as a standalone executable.
+
+Commands `instruments`, `convert`, and `library` emit exactly one JSON object on stdout
+followed by a newline. Conversion diagnostics also go to stderr. Exit code `0`
+means the requested operation succeeded (and mutations were persisted); exit code
+`2` means a handled input/conversion/library error.
+`--help` and `--version` are human-readable exceptions. Unexpected programming
+errors can produce a traceback and a nonzero exit; a caller must handle that too.
+
+Instrument listing: `{ "schema_version": 1, "status": "ok", "instruments": [...] }`.
+Each instrument contains `id`, `name`, `family`, and zero-based `gm_program`.
+Conversion success also contains:
+
+```json
+{
+  "schema_version": 1,
+  "status": "ok",
+  "output": "C:\\Music\\bard.mid",
+  "instrument": {"id": "harp", "name": "Harp", "family": "strings", "gm_program": 46},
+  "profile": {
+    "id": "ffxiv-single-bard-v1",
+    "min_pitch": 48,
+    "max_pitch": 84,
+    "max_polyphony": 1,
+    "min_note_duration_seconds": 0.05,
+    "min_onset_interval_seconds": 0.1,
+    "release_gap_seconds": 0.01
+  },
+  "statistics": {
+    "source_notes": 12,
+    "output_notes": 9,
+    "dropped_notes": 3,
+    "octave_shift": -1,
+    "folded_notes": 0,
+    "duration_seconds": 6.5
+  },
+  "warnings": ["Short, simultaneous or overly dense notes were removed."]
+}
+```
+
+`octave_shift` is the global shift in octaves. `folded_notes` counts retained notes
+requiring further octave folding. Output durations include leading silence.
+Failure shape:
+`{"schema_version":1,"status":"error","error":{"code":"conversion_failed","message":"..."}}`.
+
+A plugin should pass arguments with `ProcessStartInfo.ArgumentList` (no shell),
+capture stdout and stderr **concurrently**, check exit code and `schema_version`,
+and surface warnings/errors in its UI. Cancel by terminating only its own converter
+process tree. Never interpret `gm_program` as a game instrument/action ID; maintain
+a separately verified mapping from `instrument.id` in a game adapter.
+The stable engine boundary lets Python conversion evolve without coupling it to
+Dalamud APIs or game memory layouts.
+
+## Use responsibly
+
+Convert only recordings you own or are authorized to process. Conversion does not
+grant in-game performance rights: Square Enix's Performance rules restrict
+third-party music, and its plugin/third-party-tool rules still apply. Review the
+current official rules before use. This project neither bypasses those rules nor
+claims approval from Square Enix or Dalamud.
