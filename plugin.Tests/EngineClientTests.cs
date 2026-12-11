@@ -4,8 +4,7 @@ namespace BardMidi.Tests;
 
 public sealed class EngineClientTests
 {
-    [Fact]
-    public async Task PythonLibraryRoundTripProducesAValidatedPluginPlaybackPlan()
+    private static string FindPython()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root != null && !File.Exists(Path.Combine(root.FullName, "pyproject.toml")))
@@ -14,6 +13,13 @@ public sealed class EngineClientTests
         var python = Environment.GetEnvironmentVariable("BARDMIDI_TEST_PYTHON")
                      ?? Path.Combine(root.FullName, ".venv", "Scripts", "python.exe");
         Assert.True(File.Exists(python), "Install the local Python engine before running integration tests.");
+        return python;
+    }
+
+    [Fact]
+    public async Task PythonLibraryRoundTripProducesAValidatedPluginPlaybackPlan()
+    {
+        var python = FindPython();
         var temporary = Path.Combine(Path.GetTempPath(), $"BardMidi tests {Guid.NewGuid():N}");
         Directory.CreateDirectory(temporary);
         try
@@ -51,5 +57,63 @@ public sealed class EngineClientTests
         {
             Directory.Delete(temporary, recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task DependencyCheckAcceptsInstalledEngineAndAudioPackages()
+    {
+        var check = await DependencyInstaller.Verify(FindPython(), CancellationToken.None);
+        Assert.True(check.IsReady, check.Details);
+    }
+
+    [Fact]
+    public async Task DependencyCheckRejectsMissingInterpreter()
+    {
+        var check = await DependencyInstaller.Verify(
+            Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "python.exe"),
+            CancellationToken.None);
+        Assert.False(check.IsReady);
+        Assert.Contains("not configured", check.Details);
+    }
+
+    [Fact]
+    public async Task DependencyCheckDoesNotAcceptBarePythonWithoutConversionPackages()
+    {
+        var temporary = Path.Combine(Path.GetTempPath(), $"BardMidi bare engine {Guid.NewGuid():N}");
+        try
+        {
+            var create = await ExternalProcess.Run(FindPython(),
+                ["-m", "venv", "--without-pip", temporary], CancellationToken.None);
+            create.EnsureSuccess("Creating test interpreter");
+            var check = await DependencyInstaller.Verify(
+                Path.Combine(temporary, "Scripts", "python.exe"), CancellationToken.None);
+            Assert.False(check.IsReady);
+            Assert.Contains("bardmidi", check.Details);
+        }
+        finally
+        {
+            if (Directory.Exists(temporary))
+                Directory.Delete(temporary, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ChildFailureSurfacesItsExitCodeAndError()
+    {
+        var result = await ExternalProcess.Run(FindPython(),
+            ["-c", "import sys;print('expected setup failure',file=sys.stderr);sys.exit(7)"],
+            CancellationToken.None);
+        var error = Assert.Throws<InvalidOperationException>(() => result.EnsureSuccess("Setup"));
+        Assert.Contains("(7)", error.Message);
+        Assert.Contains("expected setup failure", error.Message);
+    }
+
+    [Fact]
+    public async Task AlreadyCancelledPickerDoesNotOpenAWindow()
+    {
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => SongFilePicker.Pick(0, cancellation.Token));
     }
 }

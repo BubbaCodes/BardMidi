@@ -43,11 +43,13 @@ CPU and memory.
 2. Enable the repository and save. Enter `/xlplugins`, search for **BardMidi**,
    and install it. If the list was already open, refresh or reopen it.
 3. Enter `/bardmidi` to open the song library.
-4. Install the Python engine using the setup steps below. In the plugin's
-   **Engine settings**, set the full path to that environment's
-   `.venv\Scripts\python.exe`, then **Save settings and refresh**.
+4. Click **Download All Dependencies** in BardMidi. Wait for the checkmark
+   confirming Python, the MIDI engine and audio packages are verified.
 
-The custom feed installs the plugin, **not Python or the conversion engine**.
+The custom feed installs the plugin; **Download All Dependencies** then installs
+the conversion environment. No existing system Python or administrator access is
+required on 64-bit Windows. An internet connection and disk space for Python and
+the audio packages (several hundred MB) are required.
 This remains a prototype/prerelease with unverified native game playback.
 It is a third-party custom repository, not the official Dalamud plugin listing.
 The installed Dalamud version must support **API 15**.
@@ -57,7 +59,28 @@ The feed pins its download links to a specific release asset because GitHub's
 version, update the feed's assembly version and all three download links to match
 the new packaged manifest and release asset.
 
-## Setup (Windows PowerShell, Python 3.12+)
+### Dependency setup behavior
+
+The setup button downloads a pinned, SHA-256-verified `uv` bootstrap from
+Astral's GitHub releases and uses it to install an isolated Python 3.12 runtime,
+the BardMidi **0.2.0 engine** and its audio dependencies. Plugin version 0.2.1
+uses the unchanged 0.2.0 engine. The engine wheel is also pinned by SHA-256.
+Python/packages are stored under the plugin configuration directory's
+`dependencies\` folder. System PATH, the Windows Python registry and other
+Python environments are not modified.
+
+The checkmark is based on actually importing the engine, MIDI/audio packages and
+pYIN entry point, not just downloading files. It is rechecked when loading the
+library or saving an engine path, and cleared if the Python path is edited.
+**Stop / Cancel** cancels setup; a failed or incomplete setup shows an error and
+does not display the checkmark. The button can be retried after fixing an error.
+Downloads come from GitHub/Python package indexes; songs are never uploaded.
+
+For an existing environment, enter its full Python executable path under
+**Engine settings** and **Save settings and refresh**. Automatic setup always
+uses its own isolated environment, not the manually configured one.
+
+## Manual/development setup (Windows PowerShell, Python 3.12+)
 
 ```powershell
 python -m venv .venv
@@ -152,11 +175,16 @@ Do not load both a dev copy and the installed copy of BardMidi at the same time.
 
 ### Use
 
-1. In **Engine settings**, select the full path to the Python executable from the
-   environment where BardMidi is installed, then **Save settings and refresh**.
+1. Click **Download All Dependencies** and wait for its verification checkmark,
+   or configure an existing Python engine under **Engine settings**.
    Local development builds attempt to discover the project's `.venv` automatically.
-2. Select a **Target instrument**, expand **Import a song**, enter a local
-   audio/MIDI path and optional title/track, then **Import and arrange**.
+2. Click **Upload Song** to open the native Windows file picker. Select a MIDI,
+   WAV, FLAC, OGG or MP3 file; **Import a song** opens with the selected path and
+   filename-derived title. Choose a **Target instrument**, adjust the optional
+   title/MIDI track if needed, then press **Import and arrange** to convert and
+   save it. A new selection resets the previous track selection. Cancelling the
+   picker leaves the previous import fields unchanged. Manual path entry remains
+   available. "Upload" means choosing a local file, not sending it to a server.
 3. Select a song in the table. The other column lists all its available instrument
    arrangements. Choose its **Song arrangement** for playback.
 4. To add another sound, choose a **Target instrument** and press

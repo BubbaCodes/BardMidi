@@ -3,6 +3,7 @@ using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Game.ClientState;
 using Dalamud.Game.Command;
+using Dalamud.Interface;
 using Dalamud.IoC;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
@@ -23,6 +24,7 @@ public sealed class Plugin : IDalamudPlugin
 
     private readonly Configuration configuration;
     private readonly EngineClient engine;
+    private readonly DependencyInstaller dependencies;
     private readonly GamePerformanceClient game;
     private readonly PlaybackController playback;
     private bool open = true;
@@ -39,6 +41,10 @@ public sealed class Plugin : IDalamudPlugin
     private Task<Action>? operation;
     private CancellationTokenSource? operationCancellation;
     private string operationDescription = "";
+    private string cancellationMessage = "";
+    private bool revealImport;
+    private DependencyCheck dependencyCheck = new(false,
+        "Download dependencies, or configure an existing engine in Engine settings.");
 
     private SongInfo? Song => songs.FirstOrDefault(song => song.Id == selectedSong);
     private ArrangementInfo? Arrangement =>
@@ -59,6 +65,8 @@ public sealed class Plugin : IDalamudPlugin
             }
         }
         engine = new EngineClient(Path.Combine(Interface.GetPluginConfigDirectory(), "songs"));
+        dependencies = new DependencyInstaller(
+            Path.Combine(Interface.GetPluginConfigDirectory(), "dependencies"));
         game = new GamePerformanceClient(Objects, ClientState, Conditions, GameGui, Data);
         playback = new PlaybackController(game);
         Commands.AddHandler("/bardmidi", new CommandInfo((_, _) => Toggle())
@@ -78,13 +86,15 @@ public sealed class Plugin : IDalamudPlugin
     private static double Now => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
     private void Toggle() => open = !open;
 
-    private void BeginOperation(string description, Func<CancellationToken, Task<Action>> work)
+    private void BeginOperation(string description, Func<CancellationToken, Task<Action>> work,
+        string cancelled = "Operation cancelled or timed out. Refresh the library before retrying.")
     {
         if (operation != null || playback.IsActive)
             throw new InvalidOperationException("Stop playback or wait for the current operation first.");
         message = "";
         warnings = [];
         operationDescription = description;
+        cancellationMessage = cancelled;
         operationCancellation = new CancellationTokenSource(TimeSpan.FromMinutes(10));
         var token = operationCancellation.Token;
         operation = Task.Run(() => work(token));
@@ -97,9 +107,11 @@ public sealed class Plugin : IDalamudPlugin
         {
             var available = engine.Run<InstrumentsResponse>(python, ["instruments"], token);
             var library = engine.Library<LibraryResponse>(python, ["list"], token);
-            await Task.WhenAll(available, library).ConfigureAwait(false);
+            var check = DependencyInstaller.Verify(python, token);
+            await Task.WhenAll(available, library, check).ConfigureAwait(false);
             var instrumentResult = await available.ConfigureAwait(false);
             var libraryResult = await library.ConfigureAwait(false);
+            var dependencyResult = await check.ConfigureAwait(false);
             if (instrumentResult.Instruments is not { Length: > 0 } || libraryResult.Songs is null)
                 throw new InvalidOperationException("The engine returned an invalid song library.");
             return () =>
@@ -107,10 +119,50 @@ public sealed class Plugin : IDalamudPlugin
                 instruments = instrumentResult.Instruments;
                 targetInstrument = Math.Clamp(targetInstrument, 0, instruments.Length - 1);
                 songs = libraryResult.Songs;
+                dependencyCheck = dependencyResult;
                 NormalizeSelection();
                 message = $"Loaded {songs.Length} songs.";
             };
         });
+    }
+
+    private void DownloadDependencies()
+    {
+        dependencyCheck = new DependencyCheck(false, "Downloading and verifying dependencies...");
+        BeginOperation("Downloading Python, the MIDI engine and audio packages. This may take several minutes...",
+            async token =>
+            {
+                var python = await dependencies.Install(token).ConfigureAwait(false);
+                return () =>
+                {
+                    configuration.PythonExecutable = python;
+                    Interface.SavePluginConfig(configuration);
+                    dependencyCheck = new DependencyCheck(true, "All conversion dependencies are verified.");
+                    Refresh();
+                };
+            }, "Dependency setup cancelled or timed out. Press Download All Dependencies to retry.");
+    }
+
+    private void UploadSong()
+    {
+        var owner = Process.GetCurrentProcess().MainWindowHandle;
+        BeginOperation("Choose an audio or MIDI file in the Windows song picker...", async token =>
+        {
+            var path = await SongFilePicker.Pick(owner, token).ConfigureAwait(false);
+            return () =>
+            {
+                if (path == null)
+                {
+                    message = "Song selection cancelled.";
+                    return;
+                }
+                importPath = path;
+                importTitle = Path.GetFileNameWithoutExtension(path);
+                trackText = "";
+                revealImport = true;
+                message = "Song selected. Choose the target instrument, then press Import and arrange.";
+            };
+        }, "Song selection cancelled.");
     }
 
     private void NormalizeSelection()
@@ -190,13 +242,16 @@ public sealed class Plugin : IDalamudPlugin
                 if (!cancelled)
                     apply();
                 else
-                    message = "Operation cancelled or timed out. Refresh the library before retrying.";
+                    message = cancellationMessage;
             }
             playback.Update(Now);
         }
         catch (OperationCanceledException)
         {
-            message = "Operation cancelled or timed out. Refresh the library before retrying.";
+            message = cancellationMessage;
+            if (!dependencyCheck.IsReady)
+                dependencyCheck = new DependencyCheck(false,
+                    "Dependencies are not verified. Download them or save an existing engine path to verify it.");
         }
         catch (Exception error)
         {
@@ -208,6 +263,9 @@ public sealed class Plugin : IDalamudPlugin
     {
         Log.Error(error, "BardMidi operation failed");
         message = $"{error.Message} See /xllog for details.";
+        if (!dependencyCheck.IsReady)
+            dependencyCheck = new DependencyCheck(false,
+                "Dependencies are not verified. Fix the error below and retry setup.");
         try
         {
             playback.Stop(message, error: true);
@@ -258,11 +316,26 @@ public sealed class Plugin : IDalamudPlugin
             ImGui.TextWrapped(reason);
         var busy = operation != null || playback.IsActive;
         ImGui.BeginDisabled(busy);
+        if (ImGui.Button("Download All Dependencies"))
+            Guard(DownloadDependencies);
+        ImGui.SameLine();
+        if (ImGui.Button("Upload Song"))
+            Guard(UploadSong);
+        if (dependencyCheck.IsReady)
+        {
+            using (Interface.UiBuilder.IconFontHandle.Push())
+                ImGui.TextUnformatted(FontAwesomeIcon.Check.ToIconString());
+            ImGui.SameLine();
+        }
+        ImGui.TextWrapped(dependencyCheck.Details);
         if (ImGui.CollapsingHeader("Engine settings"))
         {
             var python = configuration.PythonExecutable;
             if (ImGui.InputText("Python executable", ref python, 1024))
+            {
                 configuration.PythonExecutable = python;
+                dependencyCheck = new DependencyCheck(false, "Python path changed. Save settings to verify it.");
+            }
             ImGui.TextWrapped(@"Use the full path to BardMidi\.venv\Scripts\python.exe.");
             if (ImGui.Button("Save settings and refresh"))
                 Guard(() => { Interface.SavePluginConfig(configuration); Refresh(); });
@@ -335,6 +408,11 @@ public sealed class Plugin : IDalamudPlugin
         ImGui.EndDisabled();
         if (alreadyExists)
             ImGui.TextUnformatted("This song already has an arrangement for the target instrument.");
+        if (revealImport)
+        {
+            ImGui.SetNextItemOpen(true);
+            revealImport = false;
+        }
         if (ImGui.CollapsingHeader("Import a song"))
         {
             ImGui.InputText("Audio or MIDI path", ref importPath, 2048);

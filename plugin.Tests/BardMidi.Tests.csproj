@@ -4,6 +4,7 @@
     <IsPackable>false</IsPackable>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
@@ -12,5 +13,8 @@
     <Compile Include="..\plugin\Models.cs" Link="Models.cs" />
     <Compile Include="..\plugin\PlaybackController.cs" Link="PlaybackController.cs" />
     <Compile Include="..\plugin\EngineClient.cs" Link="EngineClient.cs" />
+    <Compile Include="..\plugin\ExternalProcess.cs" Link="ExternalProcess.cs" />
+    <Compile Include="..\plugin\DependencyInstaller.cs" Link="DependencyInstaller.cs" />
+    <Compile Include="..\plugin\SongFilePicker.cs" Link="SongFilePicker.cs" />
   </ItemGroup>
 </Project>
