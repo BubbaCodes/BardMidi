@@ -31,6 +31,32 @@ installed codecs; use PCM WAV or FLAC if decoding fails. First audio conversion 
 take longer while numerical routines compile. Long recordings can use significant
 CPU and memory.
 
+## Install through Dalamud
+
+1. Enter `/xlsettings`, open **Experimental**, and add this URL under
+   **Custom Plugin Repositories**:
+
+   ```text
+   https://raw.githubusercontent.com/BubbaCodes/BardMidi/main/repo.json
+   ```
+
+2. Enable the repository and save. Enter `/xlplugins`, search for **BardMidi**,
+   and install it. If the list was already open, refresh or reopen it.
+3. Enter `/bardmidi` to open the song library.
+4. Install the Python engine using the setup steps below. In the plugin's
+   **Engine settings**, set the full path to that environment's
+   `.venv\Scripts\python.exe`, then **Save settings and refresh**.
+
+The custom feed installs the plugin, **not Python or the conversion engine**.
+This remains a prototype/prerelease with unverified native game playback.
+It is a third-party custom repository, not the official Dalamud plugin listing.
+The installed Dalamud version must support **API 15**.
+
+The feed pins its download links to a specific release asset because GitHub's
+`releases/latest` endpoint excludes prereleases. When publishing a new plugin
+version, update the feed's assembly version and all three download links to match
+the new packaged manifest and release asset.
+
 ## Setup (Windows PowerShell, Python 3.12+)
 
 ```powershell
@@ -121,7 +147,8 @@ Python executable path to override this.
 
 Add the full path to `plugin\bin\Release\BardMidi.dll` under Dalamud's
 **Dev Plugin Locations**, load the plugin, then enter `/bardmidi`.
-This is a development build, not a published plugin repository release.
+This is an alternative to the custom-repository install above, for local development.
+Do not load both a dev copy and the installed copy of BardMidi at the same time.
 
 ### Use
 
