@@ -4,6 +4,9 @@ using Dalamud.Bindings.ImGui;
 using Dalamud.Game.ClientState;
 using Dalamud.Game.Command;
 using Dalamud.Interface;
+using Dalamud.Interface.Textures;
+using Dalamud.Interface.Utility;
+using Dalamud.Interface.Utility.Raii;
 using Dalamud.IoC;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
@@ -21,6 +24,7 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService] private static IGameGui GameGui { get; set; } = null!;
     [PluginService] private static IDataManager Data { get; set; } = null!;
     [PluginService] private static IPluginLog Log { get; set; } = null!;
+    [PluginService] private static ITextureProvider Textures { get; set; } = null!;
 
     private readonly Configuration configuration;
     private readonly EngineClient engine;
@@ -28,6 +32,9 @@ public sealed class Plugin : IDalamudPlugin
     private readonly GamePerformanceClient game;
     private readonly PlaybackController playback;
     private readonly PlaylistController playlist;
+    private readonly ISharedImmediateTexture icon;
+    private readonly PerformanceWindowTrigger windowTrigger = new();
+    private bool iconErrorReported;
     private bool open = true;
     private SongInfo[] songs = [];
     private InstrumentInfo[] instruments = [];
@@ -67,6 +74,15 @@ public sealed class Plugin : IDalamudPlugin
     public Plugin()
     {
         configuration = Interface.GetPluginConfig() as Configuration ?? new Configuration();
+        if (!float.IsFinite(configuration.WindowOpacity) ||
+            configuration.WindowOpacity is < 0.65f or > 1f)
+        {
+            Log.Warning("Invalid BardMidi window opacity; restoring the default.");
+            configuration.WindowOpacity = 0.94f;
+        }
+        var directoryPath = Interface.AssemblyLocation.DirectoryName
+                            ?? throw new InvalidOperationException("The plugin installation directory is missing.");
+        icon = Textures.GetFromFile(Path.Combine(directoryPath, "icon.png"));
         if (string.IsNullOrWhiteSpace(configuration.PythonExecutable))
         {
             for (var directory = Interface.AssemblyLocation.Directory; directory != null; directory = directory.Parent)
@@ -251,6 +267,10 @@ public sealed class Plugin : IDalamudPlugin
     {
         try
         {
+            var bard = ClientState.IsLoggedIn && Objects.LocalPlayer is { } local &&
+                       local.ClassJob.RowId == 23;
+            if (windowTrigger.Observe(bard, bard ? game.CurrentInstrument : 0))
+                open = true;
             if (operation is { IsCompleted: true } completed)
             {
                 var cancelled = operationCancellation!.IsCancellationRequested;
@@ -315,8 +335,13 @@ public sealed class Plugin : IDalamudPlugin
     {
         if (!open)
             return;
-        ImGui.SetNextWindowSize(new Vector2(740, 650), ImGuiCond.FirstUseEver);
+        using var theme = new BardMidiTheme(configuration.DarkTheme);
+        var scale = ImGuiHelpers.GlobalScale;
+        ImGui.SetNextWindowSize(new Vector2(820, 760) * scale, ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowSizeConstraints(new Vector2(760, 520) * scale, new Vector2(float.MaxValue));
+        ImGui.SetNextWindowBgAlpha(configuration.WindowOpacity);
         var visible = ImGui.Begin("BardMidi", ref open);
+        ImGui.PushItemWidth(Math.Max(220 * scale, ImGui.GetContentRegionAvail().X * 0.52f));
         try
         {
             if (visible)
@@ -324,21 +349,23 @@ public sealed class Plugin : IDalamudPlugin
         }
         finally
         {
+            ImGui.PopItemWidth();
             ImGui.End();
         }
     }
 
     private void DrawContents()
     {
+        DrawBranding();
         ImGui.TextWrapped("Prototype: native playback needs live testing. Use the expanded Performance keyboard.");
         if (game.BlockReason is { } reason)
             ImGui.TextWrapped(reason);
         var busy = operation != null || playback.IsActive || playlist.IsActive;
         ImGui.BeginDisabled(busy);
-        if (ImGui.Button("Download All Dependencies"))
+        if (Button("Download All Dependencies", ButtonTone.Gold))
             Guard(DownloadDependencies);
         ImGui.SameLine();
-        if (ImGui.Button("Upload Song"))
+        if (Button("Upload Song", ButtonTone.Pink))
             Guard(UploadSong);
         if (dependencyCheck.IsReady)
         {
@@ -349,6 +376,7 @@ public sealed class Plugin : IDalamudPlugin
         ImGui.TextWrapped(dependencyCheck.Details);
         if (ImGui.CollapsingHeader("Engine settings"))
         {
+            using var indent = ImRaii.PushIndent(12 * ImGuiHelpers.GlobalScale);
             var python = configuration.PythonExecutable;
             if (ImGui.InputText("Python executable", ref python, 1024))
             {
@@ -356,24 +384,30 @@ public sealed class Plugin : IDalamudPlugin
                 dependencyCheck = new DependencyCheck(false, "Python path changed. Save settings to verify it.");
             }
             ImGui.TextWrapped(@"Use the full path to BardMidi\.venv\Scripts\python.exe.");
-            if (ImGui.Button("Save settings and refresh"))
+            if (Button("Save settings and refresh", ButtonTone.Teal))
                 Guard(() => { Interface.SavePluginConfig(configuration); Refresh(); });
         }
-        if (ImGui.Button("Refresh library"))
+        if (Button("Refresh library", ButtonTone.Violet))
             Guard(Refresh);
         ImGui.EndDisabled();
 
         if (ImGui.BeginTabBar("BardMidi tabs"))
         {
-            if (ImGui.BeginTabItem("Song library"))
+            using (BardMidiTheme.Tab(configuration.DarkTheme, playlist: false))
             {
-                DrawLibrary(busy);
-                ImGui.EndTabItem();
+                if (ImGui.BeginTabItem("Song library"))
+                {
+                    DrawLibrary(busy);
+                    ImGui.EndTabItem();
+                }
             }
-            if (ImGui.BeginTabItem("Playlist"))
+            using (BardMidiTheme.Tab(configuration.DarkTheme, playlist: true))
             {
-                DrawPlaylist(busy);
-                ImGui.EndTabItem();
+                if (ImGui.BeginTabItem("Playlist"))
+                {
+                    DrawPlaylist(busy);
+                    ImGui.EndTabItem();
+                }
             }
             ImGui.EndTabBar();
         }
@@ -382,8 +416,48 @@ public sealed class Plugin : IDalamudPlugin
         if (operation != null)
             ImGui.TextWrapped(operationDescription);
         if (warnings.Length > 0 && ImGui.CollapsingHeader("Arrangement warnings"))
+        {
+            using var indent = ImRaii.PushIndent(12 * ImGuiHelpers.GlobalScale);
             foreach (var warning in warnings)
                 ImGui.TextWrapped(warning);
+        }
+    }
+
+    private bool Button(string label, ButtonTone tone, bool small = false) =>
+        BardMidiTheme.Button(label, configuration.DarkTheme, tone, small);
+
+    private void DrawBranding()
+    {
+        var size = new Vector2(58) * ImGuiHelpers.GlobalScale;
+        if (icon.TryGetWrap(out var wrap, out var error) && wrap != null)
+            ImGui.Image(wrap.Handle, size);
+        else
+        {
+            ImGui.Dummy(size);
+            if (error != null && !iconErrorReported)
+            {
+                Log.Error(error, "BardMidi could not load its harp icon");
+                message = "The harp icon could not load. See /xllog for details.";
+                iconErrorReported = true;
+            }
+        }
+        ImGui.SameLine();
+        ImGui.BeginGroup();
+        ImGui.TextColored(configuration.DarkTheme ? BardMidiTheme.Rgb(0xF4A3CC) : BardMidiTheme.Rgb(0x9A3264),
+            "BardMidi");
+        ImGui.TextUnformatted("Your songs, arrangements and performances");
+        ImGui.EndGroup();
+        var dark = configuration.DarkTheme;
+        if (ImGui.Checkbox("Dark theme", ref dark))
+            Guard(() => { configuration.DarkTheme = dark; Interface.SavePluginConfig(configuration); });
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(180 * ImGuiHelpers.GlobalScale);
+        var opacity = configuration.WindowOpacity * 100;
+        if (ImGui.SliderFloat("Window opacity", ref opacity, 65, 100, "%.0f%%", ImGuiSliderFlags.AlwaysClamp))
+            configuration.WindowOpacity = Math.Clamp(opacity / 100, 0.65f, 1f);
+        if (ImGui.IsItemDeactivatedAfterEdit())
+            Guard(() => Interface.SavePluginConfig(configuration));
+        ImGui.Separator();
     }
 
     private void DrawLibrary(bool busy)
@@ -415,7 +489,7 @@ public sealed class Plugin : IDalamudPlugin
             ImGui.TextUnformatted($"Artist: {(selected.Artist.Length == 0 ? "Unknown artist" : selected.Artist)}");
             ImGui.BeginDisabled(busy || !dependencyCheck.IsReady);
             ImGui.InputText("Artist", ref artistEdit, 256);
-            if (ImGui.Button("Save artist"))
+            if (Button("Save artist", ButtonTone.Teal))
                 Guard(SaveArtist);
             ImGui.EndDisabled();
             if (ImGui.BeginCombo("Song arrangement", Arrangement?.Instrument.Name ?? "Select arrangement"))
@@ -430,11 +504,11 @@ public sealed class Plugin : IDalamudPlugin
                 ImGui.TextUnformatted($"{detail.NoteCount} notes / {detail.DurationSeconds:F1} seconds");
         }
         ImGui.BeginDisabled(busy || Arrangement == null || game.BlockReason != null);
-        if (ImGui.Button("Play Song"))
+        if (Button("Play Song", ButtonTone.Teal))
             Guard(PlaySelected);
         ImGui.EndDisabled();
         ImGui.SameLine();
-        if (ImGui.Button("Stop / Cancel"))
+        if (Button("Stop / Cancel", ButtonTone.Red))
             Guard(() => Stop("Stopped by player."));
         ImGui.TextWrapped(operation != null ? operationDescription : playback.Status);
 
@@ -451,7 +525,7 @@ public sealed class Plugin : IDalamudPlugin
         var alreadyExists = instruments.Length > 0 &&
                             Song?.Arrangements.Any(a => a.Instrument.Id == instruments[targetInstrument].Id) == true;
         ImGui.BeginDisabled(Song == null || alreadyExists);
-        if (ImGui.Button("Add arrangement to selected song"))
+        if (Button("Add arrangement to selected song", ButtonTone.Violet))
             Guard(() => ChangeLibrary(import: false));
         ImGui.EndDisabled();
         if (alreadyExists)
@@ -459,7 +533,7 @@ public sealed class Plugin : IDalamudPlugin
         ImGui.Checkbox("Full-duration single-instrument reduction", ref fullArrangement);
         ImGui.TextWrapped("Keeps underlying notes in melody gaps; simultaneous notes still need separate Bards.");
         ImGui.BeginDisabled(Song == null);
-        if (ImGui.Button("Export ensemble MIDI parts"))
+        if (Button("Export ensemble MIDI parts", ButtonTone.Gold))
             Guard(ExportParts);
         ImGui.EndDisabled();
         if (revealImport)
@@ -469,12 +543,13 @@ public sealed class Plugin : IDalamudPlugin
         }
         if (ImGui.CollapsingHeader("Import a song"))
         {
+            using var indent = ImRaii.PushIndent(12 * ImGuiHelpers.GlobalScale);
             ImGui.InputText("Audio or MIDI path", ref importPath, 2048);
             ImGui.InputText("Title (optional)", ref importTitle, 256);
             ImGui.InputText("Artist (optional)", ref importArtist, 256);
             ImGui.Checkbox("Mixed audio (approximate polyphonic extraction)", ref mixedAudio);
             ImGui.InputText("MIDI track (optional, zero-based)", ref trackText, 16);
-            if (ImGui.Button("Import and arrange"))
+            if (Button("Import and arrange", ButtonTone.Pink))
                 Guard(() => ChangeLibrary(import: true));
         }
         ImGui.EndDisabled();
@@ -596,13 +671,13 @@ public sealed class Plugin : IDalamudPlugin
                     playlistName = saved.Name;
                 }
             }
-        if (ImGui.Button("New playlist"))
+        if (Button("New playlist", ButtonTone.Pink))
         {
             selectedPlaylist = null;
             playlistName = "";
         }
         ImGui.InputText("Playlist name", ref playlistName, 256);
-        if (ImGui.Button(SelectedPlaylist == null ? "Create playlist" : "Save playlist name"))
+        if (Button(SelectedPlaylist == null ? "Create playlist" : "Save playlist name", ButtonTone.Teal))
             Guard(SavePlaylistName);
         ImGui.EndDisabled();
         if (SelectedPlaylist is { } selected)
@@ -610,7 +685,7 @@ public sealed class Plugin : IDalamudPlugin
             ImGui.TextUnformatted($"Created: {selected.CreatedAt.LocalDateTime:yyyy-MM-dd HH:mm:ss}");
             ImGui.BeginDisabled(busy);
             ImGui.BeginDisabled(Arrangement == null);
-            if (ImGui.Button("Add selected song arrangement"))
+            if (Button("Add selected song arrangement", ButtonTone.Violet))
                 Guard(() =>
                 {
                     selected.ArrangementIds.Add(Arrangement!.Id);
@@ -635,7 +710,7 @@ public sealed class Plugin : IDalamudPlugin
                     ? $"{index + 1}. {entry.Song.Title} - {entry.Song.Artist} / {entry.Arrangement.Instrument.Name}"
                     : $"{index + 1}. Missing arrangement - remove this entry before playing.");
                 ImGui.SameLine();
-                if (ImGui.SmallButton($"Remove##entry{index}"))
+                if (Button($"Remove##entry{index}", ButtonTone.Red, small: true))
                 {
                     selected.ArrangementIds.RemoveAt(index);
                     Interface.SavePluginConfig(configuration);
@@ -644,7 +719,7 @@ public sealed class Plugin : IDalamudPlugin
                 if (index > 0)
                 {
                     ImGui.SameLine();
-                    if (ImGui.SmallButton($"Move up##entry{index}"))
+                    if (Button($"Move up##entry{index}", ButtonTone.Violet, small: true))
                     {
                         (selected.ArrangementIds[index - 1], selected.ArrangementIds[index]) =
                             (selected.ArrangementIds[index], selected.ArrangementIds[index - 1]);
@@ -674,16 +749,16 @@ public sealed class Plugin : IDalamudPlugin
             ImGui.BeginDisabled(busy || game.BlockReason != null ||
                                 !dependencyCheck.IsReady ||
                                 selected.ArrangementIds.Count == 0 || selected.ArrangementIds.Any(id => !all.ContainsKey(id)));
-            if (ImGui.Button("Play playlist"))
+            if (Button("Play playlist", ButtonTone.Teal))
                 Guard(PlayPlaylist);
             ImGui.EndDisabled();
         }
         ImGui.BeginDisabled(!playlist.IsActive);
-        if (ImGui.Button(playlist.IsPaused ? "Resume playlist" : "Pause playlist"))
+        if (Button(playlist.IsPaused ? "Resume playlist" : "Pause playlist", ButtonTone.Gold))
             Guard(() => { if (playlist.IsPaused) playlist.Resume(Now); else playlist.Pause(Now); });
         ImGui.EndDisabled();
         ImGui.SameLine();
-        if (ImGui.Button("Stop playlist / Cancel"))
+        if (Button("Stop playlist / Cancel", ButtonTone.Red))
             Guard(() => Stop("Playlist stopped by player."));
         ImGui.TextWrapped(playlist.Status);
     }

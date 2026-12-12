@@ -27,9 +27,29 @@ prototype. It does not depend on another music plugin or modify DPSCheckBuddy.
 - Pause/resume playlists, view elapsed/estimated total/remaining time, and optionally
   announce song/artist and a farewell before the last song in `/say`.
 
-**Release:** the custom feed installs the 0.3.0 prerelease. After updating the
+**Release:** the custom feed installs the 0.3.1 prerelease, with the unchanged
+0.3.0 conversion engine. After updating the
 plugin, click **Download All Dependencies** to upgrade the private conversion
 engine, and reimport original audio to use the improved transcription.
+
+**UI update:** BardMidi opens when a logged-in Bard
+equips or switches a Performance instrument. Closing it keeps it closed until
+the instrument changes again; no song starts automatically. Other jobs and
+putting away the instrument do not open the window.
+
+The window defaults to a light lavender theme with a **Dark theme** toggle and
+**Window opacity** slider (65-100%, default 94%). Both settings persist across
+reloads. Text and controls remain opaque. Action buttons use pink, teal, violet,
+gold and red; library/playlist tabs have distinct colors and active tabs/selected
+rows use a contrasting gold highlight. Scaled padding, rounded controls and
+indented settings/import sections leave breathing room around content. Styles
+are scoped to BardMidi and do not change other Dalamud windows.
+
+An original pink harp with gold musical notes appears in the window header.
+The 512px `icon.png` is included in the plugin ZIP for local window rendering,
+and its manifest/custom-feed `IconUrl` supplies the Dalamud plugin-list icon
+for custom-repository installs. The theme and automatic-open behavior need in-game visual
+validation.
 
 **Status:** Python conversion, persistence, the playback state machine, and
 C#-to-Python integration are tested. The plugin builds against Dalamud API 15.

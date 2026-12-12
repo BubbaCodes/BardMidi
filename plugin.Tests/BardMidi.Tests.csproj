@@ -17,6 +17,7 @@
     <Compile Include="..\plugin\DependencyInstaller.cs" Link="DependencyInstaller.cs" />
     <Compile Include="..\plugin\SongFilePicker.cs" Link="SongFilePicker.cs" />
     <Compile Include="..\plugin\PlaylistController.cs" Link="PlaylistController.cs" />
+    <Compile Include="..\plugin\PerformanceWindowTrigger.cs" Link="PerformanceWindowTrigger.cs" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="..\dist\bardmidi-0.3.0-py3-none-any.whl" LogicalName="BardMidi.Engine.whl" />

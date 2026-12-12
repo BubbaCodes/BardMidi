@@ -9,4 +9,6 @@ public sealed class Configuration : IPluginConfiguration
     public string PythonExecutable { get; set; } = "";
     public List<SavedPlaylist> Playlists { get; set; } = [];
     public bool AnnouncePlaylist { get; set; } = true;
+    public bool DarkTheme { get; set; }
+    public float WindowOpacity { get; set; } = 0.94f;
 }
