@@ -14,6 +14,7 @@ AUDIO_EXTENSIONS = {".wav", ".flac", ".ogg", ".mp3"}
 class ImportedSong:
     notes: list[Note]
     warnings: tuple[str, ...]
+    duration_seconds: float = 0.0
 
 
 def read_midi(path: Path, track: int | None = None) -> ImportedSong:
@@ -65,10 +66,40 @@ def read_midi(path: Path, track: int | None = None) -> ImportedSong:
             warnings.add("Unclosed notes were ended at the end of the MIDI file.")
             if seconds > start:
                 notes.append(Note(pitch, start, seconds, velocity))
-    return ImportedSong(notes, tuple(sorted(warnings)))
+    return ImportedSong(notes, tuple(sorted(warnings)), seconds)
 
 
-def read_audio(path: Path) -> ImportedSong:
+def _segments(
+    frames: list[int | None], step: float, duration: float, onsets: set[int] | None = None
+) -> list[Note]:
+    # Bridge brief detector dropouts, not musical rests; suppress isolated pitch glitches.
+    frames = frames.copy()
+    index = 0
+    while index < len(frames):
+        end = index + 1
+        while end < len(frames) and frames[end] == frames[index]:
+            end += 1
+        if (
+            index > 0 and end < len(frames) and (end - index) * step <= 0.06
+            and frames[index - 1] == frames[end] and frames[end] is not None
+        ):
+            frames[index:end] = [frames[end]] * (end - index)
+        index = end
+    notes = []
+    start = 0
+    for end in range(1, len(frames) + 1):
+        if (
+            end == len(frames) or frames[end] != frames[start]
+            or onsets is not None and end in onsets and (end - start) * step >= 0.1
+        ):
+            finish = min(end * step, duration)
+            if frames[start] is not None and finish - start * step >= 0.05:
+                notes.append(Note(frames[start], start * step, finish))
+            start = end
+    return notes
+
+
+def read_audio(path: Path, mode: str = "solo") -> ImportedSong:
     try:
         import librosa
         import numpy as np
@@ -83,10 +114,70 @@ def read_audio(path: Path) -> ImportedSong:
         raise ValueError(f"Cannot decode audio: {error}. Try PCM WAV or FLAC.") from error
     if samples.size == 0 or not np.isfinite(samples).all():
         raise ValueError("Audio is empty or contains non-finite samples.")
-    mono = samples.mean(axis=1)
+    # Opposite-phase stereo channels can cancel when averaged.
+    mono = samples[:, int(np.argmax(np.mean(samples ** 2, axis=0)))]
     target_rate = 22050
     mono = librosa.resample(mono, orig_sr=sample_rate, target_sr=target_rate)
     hop = 256
+    duration = len(mono) / target_rate
+    detected_onsets = librosa.onset.onset_detect(
+        y=mono, sr=target_rate, hop_length=hop, backtrack=True,
+    )
+    window = int(target_rate * 0.05)
+    onsets = set()
+    for index in detected_onsets:
+        sample = int(index) * hop
+        before = mono[max(0, sample - window):sample]
+        after = mono[sample:sample + window]
+        if before.size and after.size and np.mean(after ** 2) > np.mean(before ** 2) * 1.6:
+            onsets.add(int(index))
+    energy = librosa.feature.rms(y=mono, frame_length=512, hop_length=hop)[0]
+    energy_floor = max(float(energy.max()) * 0.03, 1e-5)
+    if mode == "mixed":
+        harmonic = librosa.effects.harmonic(mono)
+        pitches, magnitudes = librosa.piptrack(
+            y=harmonic, sr=target_rate, n_fft=4096, hop_length=hop,
+            fmin=float(librosa.note_to_hz("C2")), fmax=float(librosa.note_to_hz("C7")),
+            threshold=0.15,
+        )
+        frames_by_pitch: dict[int, list[int | None]] = {}
+        count = pitches.shape[1]
+        for index in range(count):
+            if index >= len(energy) or energy[index] < energy_floor:
+                continue
+            maximum = float(magnitudes[:, index].max())
+            if maximum <= 0.01:
+                continue
+            candidates = sorted(
+                ((float(pitches[bin_index, index]), float(magnitudes[bin_index, index]))
+                 for bin_index in np.flatnonzero(magnitudes[:, index] >= maximum * 0.3)),
+                key=lambda item: item[0],
+            )
+            fundamentals = []
+            for frequency, strength in candidates:
+                if frequency <= 0:
+                    continue
+                if any(
+                    2 <= round(frequency / lower) <= 6
+                    and abs(frequency / lower - round(frequency / lower)) < 0.035
+                    and strength <= lower_strength
+                    for lower, lower_strength in fundamentals
+                ):
+                    continue
+                fundamentals.append((frequency, strength))
+                pitch = int(round(float(librosa.hz_to_midi(frequency))))
+                frames_by_pitch.setdefault(pitch, [None] * count)[index] = pitch
+        notes = [
+            note for frames in frames_by_pitch.values()
+            for note in _segments(frames, hop / target_rate, duration, onsets)
+        ]
+        return ImportedSong(notes, (
+            "Mixed audio uses harmonic spectral peak estimation, not trained source separation. "
+            "Overtones may be mistaken for notes and overlapping instruments may be missed. "
+            "Use a prepared multitrack MIDI or isolated stems for accurate ensemble parts.",
+        ), duration)
+    if mode != "solo":
+        raise ValueError("Audio mode must be solo or mixed.")
     frequencies, voiced, probabilities = librosa.pyin(
         mono,
         sr=target_rate,
@@ -95,21 +186,18 @@ def read_audio(path: Path) -> ImportedSong:
         frame_length=2048,
         hop_length=hop,
     )
-    notes = []
-    current_pitch = None
-    start = 0.0
-    duration = len(mono) / target_rate
-    for index in range(len(frequencies) + 1):
-        time = min(index * hop / target_rate, duration)
+    frames = []
+    for index in range(len(frequencies)):
         pitch = None
-        if index < len(frequencies) and voiced[index] and probabilities[index] >= 0.6:
+        if (
+            voiced[index] and probabilities[index] >= 0.25
+            and index < len(energy) and energy[index] >= energy_floor
+        ):
             frequency = float(frequencies[index])
             if math.isfinite(frequency) and frequency > 0:
                 pitch = int(round(float(librosa.hz_to_midi(frequency))))
-        if pitch != current_pitch:
-            if current_pitch is not None and time > start:
-                notes.append(Note(current_pitch, start, time))
-            current_pitch, start = pitch, time
+        frames.append(pitch)
+    notes = _segments(frames, hop / target_rate, duration, onsets)
     return ImportedSong(
         notes,
         (
@@ -117,10 +205,11 @@ def read_audio(path: Path) -> ImportedSong:
             "Use an isolated melody or solo instrument; mixed songs, vocals and percussion "
             "can produce missing or incorrect notes.",
         ),
+        duration,
     )
 
 
-def read_song(path: Path, track: int | None = None) -> ImportedSong:
+def read_song(path: Path, track: int | None = None, audio_mode: str = "solo") -> ImportedSong:
     if not path.is_file():
         raise ValueError(f"Input file does not exist: {path}")
     extension = path.suffix.lower()
@@ -129,5 +218,17 @@ def read_song(path: Path, track: int | None = None) -> ImportedSong:
     if extension in AUDIO_EXTENSIONS:
         if track is not None:
             raise ValueError("--track applies only to MIDI files.")
-        return read_audio(path)
+        song = read_audio(path, audio_mode)
+        covered = 0.0
+        end = 0.0
+        for note in sorted(song.notes, key=lambda note: note.start):
+            covered += max(0, note.end - max(end, note.start))
+            end = max(end, note.end)
+        if song.duration_seconds and covered / song.duration_seconds < 0.6:
+            song = ImportedSong(song.notes, (*song.warnings,
+                f"Detected pitched notes cover only {covered:.1f} of "
+                f"{song.duration_seconds:.1f} seconds. Missing notes cannot be restored "
+                "by arranging; try mixed mode, isolated stems or a prepared MIDI."
+            ), song.duration_seconds)
+        return song
     raise ValueError("Unsupported input. Use MIDI, WAV, FLAC, OGG or MP3.")

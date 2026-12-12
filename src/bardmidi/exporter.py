@@ -37,7 +37,8 @@ def write_midi(path: Path, arrangement: Arrangement, instrument: Instrument) -> 
             )
         )
         previous = tick
-    track.append(mido.MetaMessage("end_of_track"))
+    ending = round(mido.second2tick(arrangement.duration_seconds, TICKS_PER_BEAT, TEMPO))
+    track.append(mido.MetaMessage("end_of_track", time=max(0, ending - previous)))
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(suffix=".mid", dir=path.parent)
     try:

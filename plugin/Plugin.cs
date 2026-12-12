@@ -27,6 +27,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly DependencyInstaller dependencies;
     private readonly GamePerformanceClient game;
     private readonly PlaybackController playback;
+    private readonly PlaylistController playlist;
     private bool open = true;
     private SongInfo[] songs = [];
     private InstrumentInfo[] instruments = [];
@@ -35,6 +36,17 @@ public sealed class Plugin : IDalamudPlugin
     private int targetInstrument;
     private string importPath = "";
     private string importTitle = "";
+    private string importArtist = "";
+    private bool mixedAudio;
+    private bool fullArrangement = true;
+    private string artistEdit = "";
+    private string? selectedPlaylist;
+    private string? playingPlaylist;
+    private string playlistName = "";
+    private string playlistFilter = "";
+    private string createdFrom = "";
+    private string createdTo = "";
+    private int playlistInstrument;
     private string trackText = "";
     private string message = "";
     private string[] warnings = [];
@@ -49,6 +61,8 @@ public sealed class Plugin : IDalamudPlugin
     private SongInfo? Song => songs.FirstOrDefault(song => song.Id == selectedSong);
     private ArrangementInfo? Arrangement =>
         Song?.Arrangements.FirstOrDefault(arrangement => arrangement.Id == selectedArrangement);
+    private SavedPlaylist? SelectedPlaylist =>
+        configuration.Playlists.FirstOrDefault(value => value.Id == selectedPlaylist);
 
     public Plugin()
     {
@@ -69,6 +83,7 @@ public sealed class Plugin : IDalamudPlugin
             Path.Combine(Interface.GetPluginConfigDirectory(), "dependencies"));
         game = new GamePerformanceClient(Objects, ClientState, Conditions, GameGui, Data);
         playback = new PlaybackController(game);
+        playlist = new PlaylistController(playback, game, GameChat.Say);
         Commands.AddHandler("/bardmidi", new CommandInfo((_, _) => Toggle())
         {
             HelpMessage = "Open the BardMidi song library.",
@@ -89,7 +104,7 @@ public sealed class Plugin : IDalamudPlugin
     private void BeginOperation(string description, Func<CancellationToken, Task<Action>> work,
         string cancelled = "Operation cancelled or timed out. Refresh the library before retrying.")
     {
-        if (operation != null || playback.IsActive)
+        if (operation != null || playback.IsActive || playlist.IsActive)
             throw new InvalidOperationException("Stop playback or wait for the current operation first.");
         message = "";
         warnings = [];
@@ -171,6 +186,7 @@ public sealed class Plugin : IDalamudPlugin
         selectedSong = song?.Id;
         if (song?.Arrangements.All(arrangement => arrangement.Id != selectedArrangement) != false)
             selectedArrangement = song?.Arrangements.FirstOrDefault()?.Id;
+        artistEdit = song?.Artist ?? "";
     }
 
     private void ChangeLibrary(bool import)
@@ -184,6 +200,7 @@ public sealed class Plugin : IDalamudPlugin
             arguments.AddRange(["import", importPath]);
             if (!string.IsNullOrWhiteSpace(importTitle))
                 arguments.AddRange(["--title", importTitle]);
+            arguments.AddRange(["--artist", importArtist, "--audio-mode", mixedAudio ? "mixed" : "solo"]);
             if (!string.IsNullOrWhiteSpace(trackText))
             {
                 if (!int.TryParse(trackText, out var track) || track < 0)
@@ -194,6 +211,8 @@ public sealed class Plugin : IDalamudPlugin
         else
             arguments.AddRange(["arrange", Song?.Id ?? throw new InvalidOperationException("Select a song.")]);
         arguments.AddRange(["--instrument", instruments[targetInstrument].Id]);
+        if (fullArrangement)
+            arguments.Add("--full");
         BeginOperation(import ? "Importing and arranging song..." : "Creating instrument arrangement...", async token =>
         {
             var result = await engine.Library<EngineResponse>(python, arguments, token).ConfigureAwait(false);
@@ -244,7 +263,7 @@ public sealed class Plugin : IDalamudPlugin
                 else
                     message = cancellationMessage;
             }
-            playback.Update(Now);
+            playlist.Update(Now);
         }
         catch (OperationCanceledException)
         {
@@ -268,7 +287,7 @@ public sealed class Plugin : IDalamudPlugin
                 "Dependencies are not verified. Fix the error below and retry setup.");
         try
         {
-            playback.Stop(message, error: true);
+            playlist.Stop(message, error: true);
         }
         catch (Exception releaseError)
         {
@@ -280,7 +299,7 @@ public sealed class Plugin : IDalamudPlugin
     private void Stop(string reason)
     {
         operationCancellation?.Cancel();
-        playback.Stop(reason);
+        playlist.Stop(reason);
     }
 
     private void OnZoneInit(ZoneInitEventArgs args) => Guard(() => Stop("Stopped after changing zones."));
@@ -314,7 +333,7 @@ public sealed class Plugin : IDalamudPlugin
         ImGui.TextWrapped("Prototype: native playback needs live testing. Use the expanded Performance keyboard.");
         if (game.BlockReason is { } reason)
             ImGui.TextWrapped(reason);
-        var busy = operation != null || playback.IsActive;
+        var busy = operation != null || playback.IsActive || playlist.IsActive;
         ImGui.BeginDisabled(busy);
         if (ImGui.Button("Download All Dependencies"))
             Guard(DownloadDependencies);
@@ -344,6 +363,31 @@ public sealed class Plugin : IDalamudPlugin
             Guard(Refresh);
         ImGui.EndDisabled();
 
+        if (ImGui.BeginTabBar("BardMidi tabs"))
+        {
+            if (ImGui.BeginTabItem("Song library"))
+            {
+                DrawLibrary(busy);
+                ImGui.EndTabItem();
+            }
+            if (ImGui.BeginTabItem("Playlist"))
+            {
+                DrawPlaylist(busy);
+                ImGui.EndTabItem();
+            }
+            ImGui.EndTabBar();
+        }
+        if (!string.IsNullOrEmpty(message))
+            ImGui.TextWrapped(message);
+        if (operation != null)
+            ImGui.TextWrapped(operationDescription);
+        if (warnings.Length > 0 && ImGui.CollapsingHeader("Arrangement warnings"))
+            foreach (var warning in warnings)
+                ImGui.TextWrapped(warning);
+    }
+
+    private void DrawLibrary(bool busy)
+    {
         if (ImGui.BeginTable("Songs", 2, ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg |
                                                ImGuiTableFlags.ScrollY, new Vector2(0, 200)))
         {
@@ -368,6 +412,12 @@ public sealed class Plugin : IDalamudPlugin
             ImGui.TextUnformatted("No songs yet. Import a local audio or MIDI file below.");
         if (Song is { } selected)
         {
+            ImGui.TextUnformatted($"Artist: {(selected.Artist.Length == 0 ? "Unknown artist" : selected.Artist)}");
+            ImGui.BeginDisabled(busy || !dependencyCheck.IsReady);
+            ImGui.InputText("Artist", ref artistEdit, 256);
+            if (ImGui.Button("Save artist"))
+                Guard(SaveArtist);
+            ImGui.EndDisabled();
             if (ImGui.BeginCombo("Song arrangement", Arrangement?.Instrument.Name ?? "Select arrangement"))
             {
                 foreach (var arrangement in selected.Arrangements)
@@ -387,11 +437,9 @@ public sealed class Plugin : IDalamudPlugin
         if (ImGui.Button("Stop / Cancel"))
             Guard(() => Stop("Stopped by player."));
         ImGui.TextWrapped(operation != null ? operationDescription : playback.Status);
-        if (!string.IsNullOrEmpty(message))
-            ImGui.TextWrapped(message);
 
         ImGui.Separator();
-        ImGui.BeginDisabled(busy || instruments.Length == 0);
+        ImGui.BeginDisabled(busy || instruments.Length == 0 || !dependencyCheck.IsReady);
         if (ImGui.BeginCombo("Target instrument",
                 instruments.Length == 0 ? "Load engine first" : instruments[targetInstrument].Name))
         {
@@ -408,6 +456,12 @@ public sealed class Plugin : IDalamudPlugin
         ImGui.EndDisabled();
         if (alreadyExists)
             ImGui.TextUnformatted("This song already has an arrangement for the target instrument.");
+        ImGui.Checkbox("Full-duration single-instrument reduction", ref fullArrangement);
+        ImGui.TextWrapped("Keeps underlying notes in melody gaps; simultaneous notes still need separate Bards.");
+        ImGui.BeginDisabled(Song == null);
+        if (ImGui.Button("Export ensemble MIDI parts"))
+            Guard(ExportParts);
+        ImGui.EndDisabled();
         if (revealImport)
         {
             ImGui.SetNextItemOpen(true);
@@ -417,14 +471,221 @@ public sealed class Plugin : IDalamudPlugin
         {
             ImGui.InputText("Audio or MIDI path", ref importPath, 2048);
             ImGui.InputText("Title (optional)", ref importTitle, 256);
+            ImGui.InputText("Artist (optional)", ref importArtist, 256);
+            ImGui.Checkbox("Mixed audio (approximate polyphonic extraction)", ref mixedAudio);
             ImGui.InputText("MIDI track (optional, zero-based)", ref trackText, 16);
             if (ImGui.Button("Import and arrange"))
                 Guard(() => ChangeLibrary(import: true));
         }
         ImGui.EndDisabled();
-        if (warnings.Length > 0 && ImGui.CollapsingHeader("Arrangement warnings"))
-            foreach (var warning in warnings)
-                ImGui.TextWrapped(warning);
+    }
+
+    private void SaveArtist()
+    {
+        var id = Song?.Id ?? throw new InvalidOperationException("Select a song.");
+        var artist = artistEdit;
+        var python = configuration.PythonExecutable;
+        BeginOperation("Saving artist...", async token =>
+        {
+            await engine.Library<EngineResponse>(python, ["artist", id, artist], token).ConfigureAwait(false);
+            return Refresh;
+        });
+    }
+
+    private void ExportParts()
+    {
+        var id = Song?.Id ?? throw new InvalidOperationException("Select a song.");
+        var instrument = instruments[targetInstrument].Id;
+        var output = Path.Combine(Interface.GetPluginConfigDirectory(), "ensemble");
+        var python = configuration.PythonExecutable;
+        BeginOperation("Exporting separate ensemble parts...", async token =>
+        {
+            var result = await engine.Library<PartsResponse>(python,
+                ["export-parts", id, "--instruments", instrument, "--output", output], token)
+                .ConfigureAwait(false);
+            return () =>
+            {
+                warnings = result.Warnings;
+                message = $"Exported {result.Outputs.Length} MIDI parts to {output}. " +
+                          "Import individual parts for separate Bards; this player runs one part.";
+            };
+        });
+    }
+
+    private void PlayPlaylist()
+    {
+        var saved = SelectedPlaylist ?? throw new InvalidOperationException("Select a playlist.");
+        var ids = saved.ArrangementIds.ToArray();
+        if (ids.Length == 0)
+            throw new InvalidOperationException("Add arrangements to the playlist first.");
+        if (game.BlockReason is { } reason)
+            throw new InvalidOperationException(reason);
+        var python = configuration.PythonExecutable;
+        var announce = configuration.AnnouncePlaylist;
+        BeginOperation("Loading and validating playlist...", async token =>
+        {
+            var plans = new List<PlaybackPlan>();
+            foreach (var id in ids)
+            {
+                var plan = await engine.Library<PlaybackPlan>(python, ["plan", id], token)
+                    .ConfigureAwait(false);
+                if (plan.ArrangementId != id)
+                    throw new InvalidOperationException("The engine returned a different playlist arrangement.");
+                PlaybackController.Validate(plan);
+                plans.Add(plan);
+            }
+            return () =>
+            {
+                playlist.Start(plans.Select(plan =>
+                    new PlaylistTrack(plan, game.ResolveInstrument(plan.Instrument))).ToArray(), announce, Now);
+                playingPlaylist = saved.Id;
+            };
+        });
+    }
+
+    private void SavePlaylistName()
+    {
+        selectedPlaylist = SavedPlaylist.Save(configuration.Playlists, SelectedPlaylist, playlistName).Id;
+        Interface.SavePluginConfig(configuration);
+    }
+
+    private static string Timer(double seconds) =>
+        TimeSpan.FromSeconds(Math.Max(0, seconds)).ToString(@"hh\:mm\:ss");
+
+    private void DrawPlaylist(bool busy)
+    {
+        var all = songs.SelectMany(song => song.Arrangements.Select(arrangement =>
+            (Song: song, Arrangement: arrangement))).ToDictionary(item => item.Arrangement.Id);
+        ImGui.InputText("Filter playlist name", ref playlistFilter, 256);
+        ImGui.InputText("Created from (yyyy-MM-dd HH:mm)", ref createdFrom, 32);
+        ImGui.InputText("Created to (yyyy-MM-dd HH:mm)", ref createdTo, 32);
+        var from = DateTime.MinValue;
+        var to = DateTime.MaxValue;
+        var valid = (createdFrom.Length == 0 || DateTime.TryParseExact(createdFrom,
+            "yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.None, out from)) &&
+                    (createdTo.Length == 0 || DateTime.TryParseExact(createdTo,
+                        "yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture,
+                        System.Globalization.DateTimeStyles.None, out to)) && from <= to;
+        if (!valid)
+            ImGui.TextWrapped("Enter valid local date/time bounds; the start must not be after the end.");
+        playlistInstrument = Math.Clamp(playlistInstrument, 0, instruments.Length);
+        if (ImGui.BeginCombo("Filter instrument arrangement",
+                playlistInstrument == 0 ? "Any instrument" : instruments[playlistInstrument - 1].Name))
+        {
+            if (ImGui.Selectable("Any instrument", playlistInstrument == 0))
+                playlistInstrument = 0;
+            for (var index = 0; index < instruments.Length; index++)
+                if (ImGui.Selectable(instruments[index].Name, playlistInstrument == index + 1))
+                    playlistInstrument = index + 1;
+            ImGui.EndCombo();
+        }
+        var matchingArrangements = playlistInstrument == 0 ? null : all.Values
+            .Where(entry => entry.Arrangement.Instrument.Id == instruments[playlistInstrument - 1].Id)
+            .Select(entry => entry.Arrangement.Id).ToHashSet();
+        ImGui.BeginDisabled(busy);
+        if (valid)
+            foreach (var saved in configuration.Playlists.OrderByDescending(value => value.CreatedAt))
+            {
+                if (!saved.Matches(playlistFilter, from, to, matchingArrangements))
+                    continue;
+                if (ImGui.Selectable($"{saved.Name} ({saved.CreatedAt.LocalDateTime:g})##{saved.Id}",
+                        selectedPlaylist == saved.Id))
+                {
+                    selectedPlaylist = saved.Id;
+                    playlistName = saved.Name;
+                }
+            }
+        if (ImGui.Button("New playlist"))
+        {
+            selectedPlaylist = null;
+            playlistName = "";
+        }
+        ImGui.InputText("Playlist name", ref playlistName, 256);
+        if (ImGui.Button(SelectedPlaylist == null ? "Create playlist" : "Save playlist name"))
+            Guard(SavePlaylistName);
+        ImGui.EndDisabled();
+        if (SelectedPlaylist is { } selected)
+        {
+            ImGui.TextUnformatted($"Created: {selected.CreatedAt.LocalDateTime:yyyy-MM-dd HH:mm:ss}");
+            ImGui.BeginDisabled(busy);
+            ImGui.BeginDisabled(Arrangement == null);
+            if (ImGui.Button("Add selected song arrangement"))
+                Guard(() =>
+                {
+                    selected.ArrangementIds.Add(Arrangement!.Id);
+                    Interface.SavePluginConfig(configuration);
+                });
+            ImGui.EndDisabled();
+            if (ImGui.BeginCombo("Add song / arrangement", "Choose from saved songs"))
+            {
+                foreach (var entry in all.Values)
+                    if (ImGui.Selectable($"{entry.Song.Title} - {entry.Arrangement.Instrument.Name}##add{entry.Arrangement.Id}"))
+                        Guard(() =>
+                        {
+                            selected.ArrangementIds.Add(entry.Arrangement.Id);
+                            Interface.SavePluginConfig(configuration);
+                        });
+                ImGui.EndCombo();
+            }
+            for (var index = 0; index < selected.ArrangementIds.Count; index++)
+            {
+                var found = all.TryGetValue(selected.ArrangementIds[index], out var entry);
+                ImGui.TextUnformatted(found
+                    ? $"{index + 1}. {entry.Song.Title} - {entry.Song.Artist} / {entry.Arrangement.Instrument.Name}"
+                    : $"{index + 1}. Missing arrangement - remove this entry before playing.");
+                ImGui.SameLine();
+                if (ImGui.SmallButton($"Remove##entry{index}"))
+                {
+                    selected.ArrangementIds.RemoveAt(index);
+                    Interface.SavePluginConfig(configuration);
+                    break;
+                }
+                if (index > 0)
+                {
+                    ImGui.SameLine();
+                    if (ImGui.SmallButton($"Move up##entry{index}"))
+                    {
+                        (selected.ArrangementIds[index - 1], selected.ArrangementIds[index]) =
+                            (selected.ArrangementIds[index], selected.ArrangementIds[index - 1]);
+                        Interface.SavePluginConfig(configuration);
+                        break;
+                    }
+                }
+            }
+            var announce = configuration.AnnouncePlaylist;
+            if (ImGui.Checkbox("Automatically announce songs in /say", ref announce))
+                Guard(() => { configuration.AnnouncePlaylist = announce; Interface.SavePluginConfig(configuration); });
+            ImGui.EndDisabled();
+            var duration = selected.ArrangementIds.Sum(id =>
+                all.TryGetValue(id, out var entry) ? entry.Arrangement.DurationSeconds : 0);
+            var current = playingPlaylist == selected.Id;
+            var estimate = current ? playlist.TotalSeconds : duration + selected.ArrangementIds.Count * 0.2 +
+                (configuration.AnnouncePlaylist && selected.ArrangementIds.Count > 0
+                    ? 5 + selected.ArrangementIds.SkipLast(1).Sum(id =>
+                        all.TryGetValue(id, out var entry) ? Math.Max(0, 4.8 - entry.Arrangement.DurationSeconds) : 0)
+                    : 0);
+            ImGui.TextUnformatted($"Music: {Timer(duration)} / Estimated playlist: {Timer(estimate)}");
+            ImGui.TextUnformatted($"Elapsed: {Timer(current ? playlist.Elapsed(Now) : 0)} / " +
+                                  $"Remaining: {Timer(current ? playlist.Remaining(Now) : estimate)}");
+            ImGui.TextWrapped("Elapsed time includes setup/chat gaps and excludes pauses. " +
+                              "Total and remaining are estimates: instrument switches may take longer. " +
+                              "Announcements are spaced at least five seconds apart.");
+            ImGui.BeginDisabled(busy || game.BlockReason != null ||
+                                !dependencyCheck.IsReady ||
+                                selected.ArrangementIds.Count == 0 || selected.ArrangementIds.Any(id => !all.ContainsKey(id)));
+            if (ImGui.Button("Play playlist"))
+                Guard(PlayPlaylist);
+            ImGui.EndDisabled();
+        }
+        ImGui.BeginDisabled(!playlist.IsActive);
+        if (ImGui.Button(playlist.IsPaused ? "Resume playlist" : "Pause playlist"))
+            Guard(() => { if (playlist.IsPaused) playlist.Resume(Now); else playlist.Pause(Now); });
+        ImGui.EndDisabled();
+        ImGui.SameLine();
+        if (ImGui.Button("Stop playlist / Cancel"))
+            Guard(() => Stop("Playlist stopped by player."));
+        ImGui.TextWrapped(playlist.Status);
     }
 
     public void Dispose()

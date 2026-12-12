@@ -10,6 +10,7 @@ from bardmidi.arrange import (
     RELEASE_GAP,
     Note,
     arrange,
+    ensemble_parts,
 )
 
 
@@ -72,3 +73,25 @@ def test_unusable_songs_are_explicit_errors(notes):
 def test_invalid_notes_are_rejected(pitch, start, end):
     with pytest.raises(ValueError):
         Note(pitch, start, end)
+
+
+def test_full_reduction_resumes_underlying_voice_instead_of_cutting_it_off():
+    result = arrange([Note(60, 0, 2), Note(67, 0.5, 1)], full=True, duration=3)
+    assert [(note.pitch, note.start, note.end) for note in result.notes] == [
+        (60, 0, 0.49), (67, 0.5, 0.99), (60, 1, 2),
+    ]
+    assert result.duration_seconds == 3
+
+
+def test_ensemble_retains_overlapping_notes_as_independently_playable_parts():
+    source = [Note(60, 0, 1), Note(64, 0, 1), Note(67, 0, 1), Note(72, 1.2, 2)]
+    parts = ensemble_parts(source)
+    assert len(parts) == 3
+    assert sorted(note.pitch for part in parts for note in part) == [60, 64, 67, 72]
+    for part in parts:
+        assert arrange(part).dropped_notes == 0
+
+
+def test_full_reduction_does_not_merge_repeated_attacks_of_the_same_pitch():
+    result = arrange([Note(60, 0, 0.5), Note(60, 0.5, 1)], full=True)
+    assert [(note.start, note.end) for note in result.notes] == [(0, 0.49), (0.5, 1)]

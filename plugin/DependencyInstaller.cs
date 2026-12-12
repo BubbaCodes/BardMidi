@@ -12,17 +12,13 @@ public sealed class DependencyInstaller(string directory)
         "https://github.com/astral-sh/uv/releases/download/0.13.14/uv-x86_64-pc-windows-msvc.zip";
     private const string UvHash =
         "6590eab7ee7abf178b34ac8213e3b9ecff61c79c04a4f84cc381481cd0269113";
-    private const string EngineUrl =
-        "https://github.com/BubbaCodes/BardMidi/releases/download/v0.2.0/bardmidi-0.2.0-py3-none-any.whl";
-    private const string EngineHash =
-        "bd37274e636de77f549d1ea8ad5482cd0455e540bd281060820b1d5fc48270a9";
     private const string ReadyMarker = "BARDMIDI_DEPENDENCIES_READY";
     private const string VerifyScript =
         "import sys,struct,bardmidi,mido,librosa,numpy,soundfile;" +
         "from importlib.metadata import version;from bardmidi.library import SongLibrary;" +
         "assert sys.version_info >= (3,12), 'Python 3.12+ is required';" +
         "assert struct.calcsize('P') == 8, '64-bit Python is required';" +
-        "assert version('bardmidi') == '0.2.0', 'BardMidi engine 0.2.0 is required';" +
+        "assert version('bardmidi') == '0.3.0', 'BardMidi engine 0.3.0 is required';" +
         "assert callable(librosa.pyin);print('" + ReadyMarker + "')";
 
     public static async Task<DependencyCheck> Verify(string python, CancellationToken token)
@@ -54,9 +50,15 @@ public sealed class DependencyInstaller(string directory)
         try
         {
             using var http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
-            http.DefaultRequestHeaders.UserAgent.ParseAdd("BardMidi/0.2.1");
+            http.DefaultRequestHeaders.UserAgent.ParseAdd("BardMidi/0.3.0");
             var archivePath = Path.Combine(staging, "uv.zip");
             await Download(http, UvUrl, archivePath, UvHash, token).ConfigureAwait(false);
+            var engineWheel = Path.Combine(staging, "bardmidi-0.3.0-py3-none-any.whl");
+            await using (var source = typeof(DependencyInstaller).Assembly
+                .GetManifestResourceStream("BardMidi.Engine.whl")
+                ?? throw new InvalidOperationException("The plugin is missing its bundled conversion engine."))
+            await using (var destination = File.Create(engineWheel))
+                await source.CopyToAsync(destination, token).ConfigureAwait(false);
             var uv = Path.Combine(staging, "uv.exe");
             using (var archive = ZipFile.OpenRead(archivePath))
             {
@@ -84,7 +86,7 @@ public sealed class DependencyInstaller(string directory)
             }
             var packages = await ExternalProcess.Run(uv,
                 ["pip", "install", "--python", python,
-                    $"bardmidi[audio] @ {EngineUrl}#sha256={EngineHash}"],
+                    $"bardmidi[audio] @ {new Uri(engineWheel).AbsoluteUri}"],
                 token, environment).ConfigureAwait(false);
             packages.EnsureSuccess("Installing conversion dependencies");
             var check = await Verify(python, token).ConfigureAwait(false);

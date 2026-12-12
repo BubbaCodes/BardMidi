@@ -184,4 +184,16 @@ public sealed class PlaybackTests
         Assert.Equal(["on:60", "off:60", "on:64", "off:64"], game.Notes);
         Assert.False(player.IsActive);
     }
+
+    [Fact]
+    public void MissingKeyboardTimeoutExplainsTheActualSettingInsteadOfInstrumentFailure()
+    {
+        var game = new FakePerformance { CurrentInstrument = 1, KeyboardReady = false };
+        var player = new PlaybackController(game);
+        player.Start(Plan(), 1, 0);
+        player.Update(5.1);
+        Assert.Contains("Assign all notes to keyboard", player.Status);
+        Assert.DoesNotContain("Instrument switching timed out", player.Status);
+        Assert.Empty(game.Notes);
+    }
 }

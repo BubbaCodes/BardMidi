@@ -116,3 +116,41 @@ def test_future_library_version_is_not_overwritten(tmp_path):
         SongLibrary(directory).songs()
     with sqlite3.connect(directory / "library.sqlite3") as connection:
         assert connection.execute("PRAGMA user_version").fetchone()[0] == 999
+
+
+def test_artist_duration_and_ensemble_exports_survive_reopening(tmp_path):
+    source = source_file(tmp_path)
+    midi = mido.MidiFile(source)
+    midi.tracks[0].append(mido.MetaMessage("end_of_track", time=960))
+    midi.save(source)
+    directory = tmp_path / "library"
+    created = SongLibrary(directory).import_song(source, "harp", artist="Original artist")
+    library = SongLibrary(directory)
+    library.set_artist(created["song_id"], "Updated artist")
+    plan = library.playback_plan(created["arrangement_id"])
+    assert plan["artist"] == "Updated artist"
+    assert plan["duration_seconds"] == 2
+    assert library.songs()[0]["arrangements"][0]["duration_seconds"] == 2
+    assert mido.MidiFile(created["output"]).length == pytest.approx(2)
+    source.unlink()
+    parts = library.export_parts(created["song_id"], ["flute"], tmp_path / "exports")
+    assert len(parts["outputs"]) == 1
+    assert mido.MidiFile(parts["outputs"][0]).length == pytest.approx(2)
+
+
+def test_v1_library_migrates_without_losing_existing_songs(tmp_path):
+    directory = tmp_path / "legacy"
+    directory.mkdir()
+    with sqlite3.connect(directory / "library.sqlite3") as connection:
+        connection.executescript("""
+            CREATE TABLE songs(id TEXT PRIMARY KEY, title TEXT NOT NULL,
+                source_notes TEXT NOT NULL, warnings TEXT NOT NULL);
+            CREATE TABLE arrangements(id TEXT PRIMARY KEY, song_id TEXT REFERENCES songs(id),
+                instrument_id TEXT, notes TEXT, warnings TEXT, UNIQUE(song_id, instrument_id));
+            INSERT INTO songs VALUES ('old', 'Legacy', '[]', '[]');
+            PRAGMA user_version = 1;
+        """)
+    assert SongLibrary(directory).songs() == [
+        {"id": "old", "title": "Legacy", "artist": "", "arrangements": []}
+    ]
+    assert SongLibrary(directory).songs()[0]["title"] == "Legacy"

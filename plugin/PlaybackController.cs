@@ -17,6 +17,7 @@ public sealed class PlaybackController(IPerformanceClient client)
     public PlaybackState State { get; private set; }
     public string Status { get; private set; } = "Select a song and arrangement, then press Play Song.";
     public bool IsActive => State is not (PlaybackState.Idle or PlaybackState.Error);
+    public bool IsPaused { get; private set; }
     private NoteEvent[] notes = [];
     private uint instrument;
     private int index;
@@ -26,6 +27,9 @@ public sealed class PlaybackController(IPerformanceClient client)
     private double startedAt;
     private double releasedAt = double.NegativeInfinity;
     private double pressedAt = double.NegativeInfinity;
+    private double pausedAt;
+    private bool resumeHeld;
+    public double DurationSeconds { get; private set; }
 
     public void Start(PlaybackPlan plan, uint requestedInstrument, double now)
     {
@@ -40,6 +44,8 @@ public sealed class PlaybackController(IPerformanceClient client)
         instrument = requestedInstrument;
         index = 0;
         heldPitch = null;
+        IsPaused = resumeHeld = false;
+        DurationSeconds = Math.Max(plan.DurationSeconds, notes[^1].End);
         releasedAt = pressedAt = double.NegativeInfinity;
         deadline = now + 5;
         if (client.CurrentInstrument == instrument)
@@ -58,6 +64,8 @@ public sealed class PlaybackController(IPerformanceClient client)
     {
         if (plan.SchemaVersion != 1 || plan.Status != "ok" || plan.Notes is not { Length: > 0 })
             throw new InvalidOperationException("The engine returned an invalid playback plan.");
+        if (!double.IsFinite(plan.DurationSeconds) || plan.DurationSeconds < 0)
+            throw new InvalidOperationException("The engine returned an invalid arrangement duration.");
         NoteEvent? previous = null;
         foreach (var note in plan.Notes)
         {
@@ -80,9 +88,19 @@ public sealed class PlaybackController(IPerformanceClient client)
             Stop(reason, error: true);
             return;
         }
+        if (IsPaused)
+        {
+            if (State == PlaybackState.Playing &&
+                (client.CurrentInstrument != instrument || !client.KeyboardReady))
+                Stop("Performance was closed or the instrument changed while paused.", error: true);
+            return;
+        }
         if (State != PlaybackState.Playing && now >= deadline)
         {
-            Stop("Instrument switching timed out. Unlock Performance and use the expanded keyboard.",
+            Stop(State == PlaybackState.Settling
+                    ? "Performance keyboard unavailable. Open its gear settings, Keyboard Controls, " +
+                      "and enable Assign all notes to keyboard."
+                    : "Instrument switching timed out. Check that Performance is unlocked.",
                 error: true);
             return;
         }
@@ -133,6 +151,12 @@ public sealed class PlaybackController(IPerformanceClient client)
     private void PlayTick(double now)
     {
         var elapsed = now - startedAt;
+        if (index == notes.Length)
+        {
+            if (elapsed >= DurationSeconds)
+                Stop("Song finished.");
+            return;
+        }
         var note = notes[index];
         if (heldPitch is not null)
         {
@@ -141,12 +165,12 @@ public sealed class PlaybackController(IPerformanceClient client)
                 Release();
                 releasedAt = now;
                 index++;
-                if (index == notes.Length)
+                if (index == notes.Length && elapsed >= DurationSeconds)
                     Stop("Song finished.");
             }
             return;
         }
-        if (elapsed >= note.End || elapsed - note.Start > 0.1)
+        if (elapsed >= note.End || !resumeHeld && elapsed - note.Start > 0.1)
         {
             Stop("Playback fell behind the score. Check frame rate before trying again.", error: true);
             return;
@@ -155,9 +179,37 @@ public sealed class PlaybackController(IPerformanceClient client)
         {
             // Record ownership before the native call so failures still attempt a release.
             heldPitch = note.Pitch;
+            resumeHeld = false;
             client.NoteOn(note.Pitch);
             pressedAt = now;
         }
+    }
+
+    public void Pause(double now)
+    {
+        if (!IsActive || IsPaused)
+            throw new InvalidOperationException("No running song to pause.");
+        Update(now);
+        if (!IsActive)
+            return;
+        pausedAt = now;
+        IsPaused = true;
+        resumeHeld = heldPitch != null;
+        Release();
+        Status = "Paused.";
+    }
+
+    public void Resume(double now)
+    {
+        if (!IsPaused)
+            throw new InvalidOperationException("Playback is not paused.");
+        var delay = now - pausedAt;
+        startedAt += delay;
+        deadline += delay;
+        readyAt += delay;
+        releasedAt = pressedAt = double.NegativeInfinity;
+        IsPaused = false;
+        Status = State == PlaybackState.Playing ? "Playing." : "Waiting for the Performance keyboard...";
     }
 
     private void Release()
@@ -171,6 +223,7 @@ public sealed class PlaybackController(IPerformanceClient client)
     public void Stop(string message = "Stopped.", bool error = false)
     {
         State = error ? PlaybackState.Error : PlaybackState.Idle;
+        IsPaused = false;
         Status = message;
         Release();
     }

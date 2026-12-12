@@ -17,14 +17,30 @@ prototype. It does not depend on another music plugin or modify DPSCheckBuddy.
 - Check Bard eligibility, request the selected instrument, wait for confirmation,
   and schedule note playback on the game's framework thread.
 - Return versioned JSON to the plugin; all processing stays on your machine.
+- Improve solo pitch continuity, suppress silence artifacts, and offer approximate
+  mixed-audio polyphonic extraction. Preserve the full source duration in MIDI
+  and playback, including trailing rests.
+- Optionally resume underlying voices in single-instrument melody gaps, or export
+  separate playable ensemble MIDI parts. A single Bard still cannot play chords.
+- Save named playlists with ordered song/arrangement selections and creation times.
+  Filter by name, local creation date/time and instrument arrangement.
+- Pause/resume playlists, view elapsed/estimated total/remaining time, and optionally
+  announce song/artist and a farewell before the last song in `/say`.
+
+**Release:** the custom feed installs the 0.3.0 prerelease. After updating the
+plugin, click **Download All Dependencies** to upgrade the private conversion
+engine, and reimport original audio to use the improved transcription.
 
 **Status:** Python conversion, persistence, the playback state machine, and
 C#-to-Python integration are tested. The plugin builds against Dalamud API 15.
 **The native game adapter has not been validated in-game.** A successful build
 does not verify instrument actions or keyboard callbacks against a running client.
 
-Audio transcription uses librosa pYIN, a **monophonic pitch estimator**, not an AI
-stem separator or full-band transcriber. Solo melodies work best. Mixed songs and
+Solo audio transcription uses librosa pYIN, a **monophonic pitch estimator** with
+brief-dropout repair and energy-qualified onset detection. Mixed mode uses harmonic
+spectral peaks, not an AI stem separator or accurate full-band transcriber.
+Sparse detection is explicitly warned about; preserving duration does not invent
+missing notes. Solo melodies work best. Mixed songs and
 vocals can produce poor results; isolated percussion may produce no usable notes.
 An existing MIDI melody track is more reliable. MP3 support depends on libsndfile's
 installed codecs; use PCM WAV or FLAC if decoding fails. First audio conversion may
@@ -63,8 +79,11 @@ the new packaged manifest and release asset.
 
 The setup button downloads a pinned, SHA-256-verified `uv` bootstrap from
 Astral's GitHub releases and uses it to install an isolated Python 3.12 runtime,
-the BardMidi **0.2.0 engine** and its audio dependencies. Plugin version 0.2.1
-uses the unchanged 0.2.0 engine. The engine wheel is also pinned by SHA-256.
+the BardMidi engine and its audio dependencies. The 0.3.0 plugin
+embeds its matching **0.3.0 engine wheel**, so setup upgrades an existing private
+0.2.0 engine instead of downloading the old release. Trust the plugin package
+source: the bundled wheel has the same trust boundary as the plugin DLL.
+The published 0.2.1 plugin still downloads its SHA-256-pinned 0.2.0 engine.
 Python/packages are stored under the plugin configuration directory's
 `dependencies\` folder. System PATH, the Windows Python registry and other
 Python environments are not modified.
@@ -88,6 +107,7 @@ python -m venv .venv
 .\.venv\Scripts\bardmidi.exe instruments
 .\.venv\Scripts\bardmidi.exe convert "C:\Music\solo.wav" --instrument harp --output ".\output\solo.mid"
 .\.venv\Scripts\bardmidi.exe convert "C:\Music\song.mid" --track 1 --instrument flute --output ".\output\flute.mid"
+.\.venv\Scripts\bardmidi.exe convert "C:\Music\mix.wav" --audio-mode mixed --full --instrument harp --output ".\output\mix.mid"
 .\.venv\Scripts\python.exe -m pytest
 .\.venv\Scripts\python.exe -m ruff check .
 ```
@@ -143,14 +163,31 @@ currently invent new orchestration or instrument-specific musical voicings.
 .\.venv\Scripts\bardmidi.exe library --directory ".\library" plan ARRANGEMENT_ID
 ```
 
-`list` returns `songs`, each with `id`, `title`, and `arrangements`. Each arrangement
+`list` returns `songs`, each with `id`, `title`, `artist`, and `arrangements`. Each arrangement
 has `id`, `instrument`, `midi_path`, `note_count`, and `duration_seconds`.
 `import` and `arrange` return `song_id`, `arrangement_id`, `instrument`, `output`
-and `warnings`. `plan` returns `song_id`, `arrangement_id`, `title`, `instrument`,
+and `warnings`. `plan` returns `song_id`, `arrangement_id`, `title`, `artist`,
+`duration_seconds`, `instrument`,
 `notes` (`pitch`, `start`, `end`, `velocity`, times in seconds), and `warnings`.
 All responses include the same `schema_version` and `status` envelope below.
 The plugin consumes the persisted note plan; it does not need a third-party MIDI
 player, MIDI loopback device, or OS keyboard injection.
+
+Import accepts `--artist`, `--audio-mode solo|mixed`, and `--full`. Arranging accepts
+`--full`; it reduces overlapping voices to one line, resuming an underlying note
+when an interrupting note ends. It cannot preserve all simultaneous parts.
+Existing arrangements are not silently regenerated: reimport the original song
+to use improved audio transcription, or add a new instrument arrangement for
+the existing stored source notes.
+
+`library ... artist SONG_ID "Artist name"` edits artist metadata. Artist names
+are user-supplied; the converter does not infer authorship from audio.
+`library ... export-parts SONG_ID --instruments harp flute --output ".\ensemble"`
+exports independently playable MIDI voices into a unique subdirectory, cycling
+through the selected instruments. Import each output to play a single part.
+These are not identified original instrumental stems or synchronized multiplayer
+playback. Full chords require separate Bards; accurate multitrack MIDI is preferable.
+The SQLite version-2 migration retains existing songs and arrangements.
 
 ## Dalamud player prototype
 
@@ -160,6 +197,7 @@ Install the engine into its virtual environment as shown above and install the
 Dalamud development assemblies. From the project root:
 
 ```powershell
+.\.venv\Scripts\python.exe -m pip wheel . --no-deps --wheel-dir .\dist
 dotnet build .\plugin\BardMidi.csproj -c Release
 dotnet test .\plugin.Tests\BardMidi.Tests.csproj
 ```
@@ -189,8 +227,9 @@ Do not load both a dev copy and the installed copy of BardMidi at the same time.
    arrangements. Choose its **Song arrangement** for playback.
 4. To add another sound, choose a **Target instrument** and press
    **Add arrangement to selected song**. The first arrangement is retained.
-5. Switch your character to **Bard** yourself and unlock Performance. Enable the
-   **expanded Performance keyboard** (the three-octave keyboard, not compact mode).
+5. Switch your character to **Bard** yourself and unlock Performance. In the
+   keyboard's gear settings > **Keyboard Controls**, enable
+   **Assign all notes to keyboard** (three octaves, not compact mode).
 6. Press **Play Song**. Selecting a table row alone never starts playback.
    The plugin puts away the old Performance instrument if necessary, requests the
    selected arrangement's instrument, and waits for the character's instrument
@@ -203,6 +242,57 @@ To use the CLI with the same library, pass that full folder as `--directory`.
 Importing is available on other jobs; only in-game playback requires Bard.
 Audio transcription runs out of process, never on the game UI/framework thread.
 Songs do not auto-repeat or resume after interruption.
+
+### Playlists
+
+Open **Playlist**, click **New playlist**, enter a name and **Create playlist**.
+Add saved song/instrument arrangements with the dropdown (or add the current
+library selection). Duplicate songs are allowed. **Remove** and **Move up**
+edit playback order; changes and chosen names are saved immediately in plugin
+configuration, separate from the Python song library. Multiple named playlists
+survive reloads; creation timestamps are retained on rename.
+
+Filter by playlist name, instrument arrangement, and optional local creation bounds
+in `yyyy-MM-dd HH:mm` format. An instrument filter matches playlists containing
+at least one entry for that instrument. A missing arrangement is shown explicitly
+and blocks playback. Editing the active playlist is disabled, including while paused.
+
+**Play playlist** validates every plan before starting, then switches instruments
+between songs as necessary. **Pause playlist** releases the held note and freezes
+the clock; **Resume playlist** continues from the same score position, reattacking
+a held note. It does not restart the song. Safety interruptions stop the whole
+playlist and never automatically resume it. **Stop playlist / Cancel** also
+cancels pending loading.
+
+Elapsed time includes setup/chat delays and excludes pauses. Total and remaining
+time include estimated setup and chat gaps; game instrument-switch latency is
+variable, so these are estimates, not exact wall-clock promises.
+
+Automatic `/say` is enabled by default and can be disabled before playing.
+Each song is announced as `Now playing: Title - Artist` (`Unknown artist` if empty).
+Before the final song (also for a one-song playlist), it sends:
+`This will be my last song. Thank you everyone for taking the time to listen.
+May the Twelve be with you.`
+The farewell and final title are separate announcements, at least five seconds
+apart. The spacing limit persists across stop/start; metadata is sanitized and
+UTF-8-length-limited to a single `/say` command. No chat is sent while paused or
+after stopping. Native `/say` delivery and playlist transitions need live validation.
+
+### How other transcription projects do it
+
+- [Spotify Basic Pitch](https://github.com/spotify/basic-pitch) estimates multiple
+  pitches with a trained model and onset/frame/contour outputs. Its documentation
+  says it works best on one instrument at a time. Its current packaged TensorFlow
+  dependencies are not directly compatible with our Python 3.12 runtime; it is
+  not installed here. A future isolated worker or ONNX integration could return
+  the same `Note` events to our arranger without changing Dalamud playback.
+- [Magenta Onsets and Frames](https://magenta.withgoogle.com/onsets-frames)
+  separately models onsets and active frames for polyphonic **solo piano**.
+  It is not a general mixed-song source separator.
+- The compatible improvement here keeps librosa and our existing out-of-process
+  JSON boundary. Mixed mode is a heuristic, not equivalent to either trained
+  model. Preparing isolated stems or using authored multitrack MIDI remains the
+  more reliable path to full-song/ensemble arrangements.
 
 Playback stops on job changes, logout, zone changes, combat, mounting, death,
 PvP/cutscenes, manual instrument changes or closing Performance. Instrument setup

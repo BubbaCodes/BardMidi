@@ -1,6 +1,6 @@
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
   <PropertyGroup>
-    <Version>0.2.1</Version>
+    <Version>0.3.0</Version>
     <Author>BubbaCodes</Author>
     <Name>BardMidi</Name>
     <Punchline>A local song library, arranger and single-Bard player.</Punchline>
@@ -10,4 +10,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="..\dist\bardmidi-0.3.0-py3-none-any.whl" LogicalName="BardMidi.Engine.whl" />
+  </ItemGroup>
 </Project>

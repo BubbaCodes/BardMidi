@@ -3,8 +3,8 @@
     "Author": "BubbaCodes",
     "Name": "BardMidi",
     "InternalName": "BardMidi",
-    "AssemblyVersion": "0.2.1.0",
-    "Description": "Upload a local audio or MIDI file, create instrument arrangements and browse saved songs. Use Download All Dependencies to install the isolated Python engine and audio packages. Native in-game playback and instrument switching are not yet live-validated; use the expanded Performance keyboard.",
+    "AssemblyVersion": "0.3.0.0",
+    "Description": "Convert local songs, export ensemble MIDI parts and save named playlists with pause/resume, timers and optional song/artist announcements in say chat. Download All Dependencies installs the bundled conversion engine and audio packages. Mixed-audio transcription is approximate; playlist transitions and chat need live testing. Use the expanded Performance keyboard.",
     "Punchline": "A local song library, arranger and single-Bard player prototype.",
     "RepoUrl": "https://github.com/BubbaCodes/BardMidi",
     "ApplicableVersion": "any",
@@ -12,8 +12,8 @@
     "DalamudApiLevel": 15,
     "IsHide": false,
     "IsTestingExclusive": false,
-    "DownloadLinkInstall": "https://github.com/BubbaCodes/BardMidi/releases/download/v0.2.1/BardMidi-0.2.1.zip",
-    "DownloadLinkTesting": "https://github.com/BubbaCodes/BardMidi/releases/download/v0.2.1/BardMidi-0.2.1.zip",
-    "DownloadLinkUpdate": "https://github.com/BubbaCodes/BardMidi/releases/download/v0.2.1/BardMidi-0.2.1.zip"
+    "DownloadLinkInstall": "https://github.com/BubbaCodes/BardMidi/releases/download/v0.3.0/BardMidi-0.3.0.zip",
+    "DownloadLinkTesting": "https://github.com/BubbaCodes/BardMidi/releases/download/v0.3.0/BardMidi-0.3.0.zip",
+    "DownloadLinkUpdate": "https://github.com/BubbaCodes/BardMidi/releases/download/v0.3.0/BardMidi-0.3.0.zip"
   }
 ]

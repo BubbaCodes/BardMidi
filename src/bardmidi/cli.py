@@ -38,6 +38,10 @@ def make_parser() -> argparse.ArgumentParser:
     convert.add_argument("--output", type=Path, required=True)
     convert.add_argument("--instrument", required=True, help="ID from 'bardmidi instruments'.")
     convert.add_argument("--track", type=int, help="Select one zero-based MIDI track.")
+    convert.add_argument("--audio-mode", choices=["solo", "mixed"], default="solo")
+    convert.add_argument(
+        "--full", action="store_true", help="Resume underlying parts in melody gaps."
+    )
     library = commands.add_parser("library", help="Manage saved songs and instrument arrangements.")
     library.add_argument("--directory", type=Path, required=True, help="Persistent library folder.")
     library_commands = library.add_subparsers(
@@ -49,9 +53,20 @@ def make_parser() -> argparse.ArgumentParser:
     add.add_argument("--title")
     add.add_argument("--instrument", required=True)
     add.add_argument("--track", type=int)
+    add.add_argument("--artist", default="")
+    add.add_argument("--audio-mode", choices=["solo", "mixed"], default="solo")
+    add.add_argument("--full", action="store_true")
     arrangement = library_commands.add_parser("arrange")
     arrangement.add_argument("song_id")
     arrangement.add_argument("--instrument", required=True)
+    arrangement.add_argument("--full", action="store_true")
+    artist = library_commands.add_parser("artist")
+    artist.add_argument("song_id")
+    artist.add_argument("artist")
+    parts = library_commands.add_parser("export-parts")
+    parts.add_argument("song_id")
+    parts.add_argument("--instruments", nargs="+", required=True)
+    parts.add_argument("--output", type=Path, required=True)
     plan = library_commands.add_parser("plan")
     plan.add_argument("arrangement_id")
     return parser
@@ -73,10 +88,15 @@ def main(argv: list[str] | None = None) -> int:
                     payload = {"songs": library.songs()}
                 case "import":
                     payload = library.import_song(
-                        args.input.resolve(), args.instrument, args.title, args.track
+                        args.input.resolve(), args.instrument, args.title, args.track,
+                        args.artist, args.audio_mode, args.full,
                     )
                 case "arrange":
-                    payload = library.add_arrangement(args.song_id, args.instrument)
+                    payload = library.add_arrangement(args.song_id, args.instrument, args.full)
+                case "artist":
+                    payload = library.set_artist(args.song_id, args.artist)
+                case "export-parts":
+                    payload = library.export_parts(args.song_id, args.instruments, args.output)
                 case "plan":
                     payload = library.playback_plan(args.arrangement_id)
                 case _:
@@ -92,8 +112,8 @@ def main(argv: list[str] | None = None) -> int:
             ):
                 raise CliError("Input and output must be different files.")
             instrument = get_instrument(args.instrument)
-            song = read_song(source, args.track)
-            arrangement = arrange(song.notes)
+            song = read_song(source, args.track, args.audio_mode)
+            arrangement = arrange(song.notes, full=args.full, duration=song.duration_seconds)
             write_midi(output, arrangement, instrument)
             warnings = list(song.warnings)
             warnings.append(
@@ -123,7 +143,7 @@ def main(argv: list[str] | None = None) -> int:
                     "dropped_notes": arrangement.dropped_notes,
                     "octave_shift": arrangement.octave_shift,
                     "folded_notes": arrangement.folded_notes,
-                    "duration_seconds": arrangement.notes[-1].end,
+                    "duration_seconds": arrangement.duration_seconds,
                 },
                 "warnings": warnings,
             }
